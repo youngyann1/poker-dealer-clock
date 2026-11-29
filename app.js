@@ -1060,15 +1060,8 @@ function unlockAudio() {
     if (!audioContext) {
       const context = new Audio();
       const master = context.createGain();
-      master.gain.value = 4;
-
-      const limiter = context.createDynamicsCompressor();
-      limiter.threshold.value = -1;
-      limiter.knee.value = 0;
-      limiter.ratio.value = 20;
-      limiter.attack.value = .003;
-      limiter.release.value = .08;
-      master.connect(limiter).connect(context.destination);
+      master.gain.value = 8;
+      master.connect(context.destination);
 
       audioMaster = master;
       audioContext = context;
@@ -1099,16 +1092,29 @@ function tone(frequency, duration, gain, delay = 0, release = .04) {
 
 function playTick() { tone(710, 0.08, 0.045); }
 
-function playShotClockAlarm() {
-  tone(880, .16, .60);
-  tone(1046.5, .24, .62, .19);
+function playShotClockAlarm(delay = 0) {
+  tone(880, .16, .60, delay);
+  tone(1046.5, .24, .62, delay + .19);
 }
 
-function playAlarm() {
-  tone(523.25, .30, .30, 0, .26);
-  tone(659.25, .34, .30, .13, .30);
-  tone(783.99, .50, .32, .26, .45);
-  navigator.vibrate?.([180, 100, 260]);
+function playAlarm(delay = 0) {
+  tone(523.25, .30, .30, delay, .26);
+  tone(659.25, .34, .30, delay + .13, .30);
+  tone(783.99, .50, .32, delay + .26, .45);
+  if (delay === 0) navigator.vibrate?.([180, 100, 260]);
+}
+
+function playSoundTest() {
+  const button = $("#soundTest");
+  if (button.disabled) return;
+  unlockAudio();
+  if (!audioContext) return showToast("Не удалось включить звук");
+
+  button.disabled = true;
+  playTick();
+  playShotClockAlarm(.24);
+  playAlarm(.85);
+  setTimeout(() => { button.disabled = false; }, 1650);
 }
 
 async function requestWakeLock() {
@@ -1559,6 +1565,7 @@ function bindEvents() {
   $("#addLevel").addEventListener("click", () => addStage("level"));
   $("#addBreak").addEventListener("click", () => addStage("break"));
   $("#resetStructure").addEventListener("click", resetStructure);
+  $("#soundTest").addEventListener("click", playSoundTest);
   $$('[data-structure-mode]').forEach((button) => button.addEventListener("click", () => setStructureMode(button.dataset.structureMode)));
   $$('[data-auto-hours]').forEach((button) => button.addEventListener("click", () => applyAutomaticStructure(Number(button.dataset.autoHours))));
   $$('[data-ante-mode]').forEach((button) => button.addEventListener("click", () => setAnteMode(button.dataset.anteMode === "on")));
@@ -1619,7 +1626,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=18");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=19");
 }
 
 initialize();

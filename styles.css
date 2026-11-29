@@ -382,6 +382,8 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
 .add-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 12px; }
 .outline-button { min-height: 48px; border: 1px solid rgba(70, 229, 255, 0.22); border-radius: 15px; background: var(--cyan-soft); color: var(--cyan); font-weight: 750; }
 .outline-button.full { width: 100%; margin-top: 10px; }
+.sound-test-button { width: 100%; touch-action: manipulation; }
+.sound-test-button:disabled { opacity: .55; cursor: default; }
 .helper { margin: 14px 4px 0; color: #6f8099; font-size: 0.74rem; line-height: 1.5; }
 
 .info-card { margin-bottom: 12px; padding: 14px 15px; border-radius: 16px; color: #aebbd0; font-size: 0.8rem; line-height: 1.45; }
