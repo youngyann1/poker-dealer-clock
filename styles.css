@@ -255,6 +255,26 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
 .clock-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 .clock-tools .mini-button { min-height: 44px; font-size: .875rem; }
 .clock-tools .mini-button:disabled { opacity: .45; cursor: default; }
+.rebuy-clock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--panel);
+}
+.rebuy-clock[hidden], #closeRebuys[hidden] { display: none; }
+.rebuy-clock strong { font-size: .875rem; }
+.rebuy-clock .field-hint { margin: 3px 0 0; }
+.rebuy-clock button { flex: none; min-height: 44px; font-size: .875rem; }
+.rebuy-setting { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 8px; color: var(--text); }
+.rebuy-setting input { width: 20px; height: 20px; margin: 0; accent-color: var(--cyan); }
+.rebuy-seats { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 7px; margin: 12px 0; }
+.rebuy-seats .outline-button { min-height: 44px; font-size: .875rem; }
+.rebuy-seats .outline-button:disabled { opacity: .50; cursor: default; }
 .transfer-dialog {
   width: min(calc(100% - 28px), 480px);
   max-height: 85vh;

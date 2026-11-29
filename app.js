@@ -3,12 +3,14 @@ const TELEGRAM_STORAGE_KEY = "poker_clock_state_v2";
 const SHOT_CLOCK_STORAGE_KEY = "poker-shot-clock-end";
 const SHOT_CLOCK_DURATION_MS = 30_000;
 const TRANSFER_PREFIX = "PC2.";
+const REBUY_TRANSFER_PREFIX = "PC3.";
 const LEGACY_TRANSFER_PREFIX = "PC1.";
 const MAX_TRANSFER_LENGTH = 80_000;
 const telegramSdk = window.Telegram?.WebApp || null;
 const telegram = telegramSdk && (telegramSdk.initData || (telegramSdk.platform && telegramSdk.platform !== "unknown")) ? telegramSdk : null;
 
 const DEFAULT_CHIPS = [25, 100, 500, 1000, 5000];
+const DEFAULT_PLAYER_COUNT = 9;
 const BASE_BLIND_LEVELS = [
   [25, 25],
   [25, 50],
@@ -139,6 +141,64 @@ function calculateStartingAllocation(startingStack, playerCount, inventory) {
   };
 }
 
+function calculateTournamentAllocation(stack, players, inventory, rebuysEnabled) {
+  let starting = calculateStartingAllocation(stack, players, inventory);
+  if (!rebuysEnabled || !starting.exact) return { starting, rebuyGroups: [], rebuyCount: 0 };
+
+  const asReserve = (items) => items.map(({ denomination, reserve }) => ({ denomination, count: reserve }));
+  let reserve = asReserve(starting.items);
+  const rebuy = calculateStartingAllocation(stack, players, reserve);
+  if (rebuy.exact) return { starting, rebuyGroups: [{ count: players, allocation: rebuy }], rebuyCount: players };
+
+  // Try a common chip mix when the ordinary starting stacks use too much of a needed denomination.
+  const combined = calculateStartingAllocation(stack, players * 2, inventory);
+  if (combined.exact) {
+    const items = combined.items.map((chip) => {
+      const issued = chip.perPlayer * players;
+      return { ...chip, issued, reserve: chip.count - issued };
+    });
+    starting = {
+      ...combined, items, totalIssued: combined.stackPerPlayer * players,
+      reserveValue: combined.reserveValue + combined.stackPerPlayer * players
+    };
+    return { starting, rebuyGroups: [{ count: players, allocation: combined }], rebuyCount: players };
+  }
+
+  const rebuyGroups = [];
+  let rebuyCount = 0;
+  while (rebuyCount < players) {
+    let low = 0;
+    let high = players - rebuyCount;
+    let allocation = null;
+    while (low < high) {
+      const count = Math.ceil((low + high) / 2);
+      const candidate = calculateStartingAllocation(stack, count, reserve);
+      if (candidate.exact) {
+        low = count;
+        allocation = candidate;
+      } else {
+        high = count - 1;
+      }
+    }
+    if (!allocation) break;
+    rebuyGroups.push({ count: low, allocation });
+    rebuyCount += low;
+    reserve = asReserve(allocation.items);
+  }
+  return { starting, rebuyGroups, rebuyCount };
+}
+
+function normalizeRebuySeats(value, players) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((seat) => Number.isInteger(seat) && seat >= 1 && seat <= players))].sort((a, b) => a - b);
+}
+
+function firstRebuyBreak(structure) {
+  const firstLevel = structure.findIndex((stage) => stage.type === "level");
+  if (firstLevel < 0) return -1;
+  return structure.findIndex((stage, index) => index > firstLevel && stage.type === "break");
+}
+
 function chipUnitForTarget(targetBb, chips) {
   const options = chips.filter((chip) => chip <= targetBb / 4);
   return options[options.length - 1] || chips[0];
@@ -240,14 +300,14 @@ function insertHourlyBreaks(levels, scheduledLevelCount, startingStack, chips, i
   return annotateChipChanges(stages, chips, startingStack, initialInPlay);
 }
 
-function buildAutomaticStructure(startingStack, hours, anteEnabled = false, chipDenominations = DEFAULT_CHIPS, initialInPlay = null, playerCount = 8) {
+function buildAutomaticStructure(startingStack, hours, anteEnabled = false, chipDenominations = DEFAULT_CHIPS, initialInPlay = null, playerCount = DEFAULT_PLAYER_COUNT, plannedRebuys = 0) {
   const stack = Math.max(100, Number(startingStack) || 3000);
-  const players = Math.max(2, Math.floor(Number(playerCount) || 8));
+  const players = Math.max(2, Math.floor(Number(playerCount) || DEFAULT_PLAYER_COUNT));
   const selectedHours = Math.min(6, Math.max(3, Number(hours) || 4));
   const gameMinutes = selectedHours * 60;
   const chips = normalizeChipDenominations(chipDenominations);
   const ladder = scaledBlindLadder(stack, chips);
-  const chipsInPlay = stack * players;
+  const chipsInPlay = stack * (players + plannedRebuys);
   const targetFinishBb = chipsInPlay / FINISH_CHIP_DIVISOR;
   let finishIndex = ladder.findIndex((level) => level.bb >= targetFinishBb);
   if (finishIndex < 0) finishIndex = ladder.length - 1;
@@ -282,20 +342,22 @@ const saved = loadState();
 const initialAnteEnabled = typeof saved.anteEnabled === "boolean" ? saved.anteEnabled : false;
 const initialChipInventory = normalizeChipInventory(saved.chipInventory, saved.chipDenominations);
 const initialChipDenominations = availableChipDenominations(initialChipInventory);
-const initialPlayerCount = Math.max(2, Math.floor(Number(saved.playerCount) || 8));
+const initialPlayerCount = Math.min(100, Math.max(2, Math.floor(Number(saved.playerCount) || DEFAULT_PLAYER_COUNT)));
+const initialRebuysEnabled = saved.rebuysEnabled === true;
 const initialAutoHours = [3, 4, 5, 6].includes(Number(saved.autoHours)) ? Number(saved.autoHours) : 4;
 const initialStartingStack = Number(saved.startingStack) || 3000;
-const initialAllocation = calculateStartingAllocation(initialStartingStack, initialPlayerCount, initialChipInventory);
-const initialInPlay = initialAllocation.items.filter((item) => item.perPlayer > 0).map((item) => item.denomination);
 const initialMode = saved.structureMode === "manual" ? "manual" : "auto";
 const canRestoreStructure = Array.isArray(saved.structure) && saved.structure.length && (initialMode === "manual" || Number(saved.autoStructureVersion) === AUTO_STRUCTURE_VERSION);
 const initialStructure = canRestoreStructure
   ? saved.structure
-  : buildAutomaticStructure(initialStartingStack, initialAutoHours, initialAnteEnabled, initialChipDenominations, initialInPlay, initialPlayerCount);
+  : transferAutoStructure({
+    startingStack: initialStartingStack, autoHours: initialAutoHours, anteEnabled: initialAnteEnabled,
+    chipInventory: initialChipInventory, playerCount: initialPlayerCount, rebuysEnabled: initialRebuysEnabled
+  });
 initialStructure.forEach((stage) => {
   if (stage.type === "level") stage.ante = initialAnteEnabled ? Number(stage.bb) || 0 : 0;
 });
-const defaultStructure = buildAutomaticStructure(3000, 4, false, DEFAULT_CHIPS, null, 8);
+const defaultStructure = buildAutomaticStructure(3000, 4, false);
 const state = {
   structure: initialStructure,
   structureMode: initialMode,
@@ -305,6 +367,9 @@ const state = {
   chipInventory: initialChipInventory,
   chipDenominations: initialChipDenominations,
   playerCount: initialPlayerCount,
+  rebuysEnabled: initialRebuysEnabled,
+  rebuySeats: initialRebuysEnabled && canRestoreStructure ? normalizeRebuySeats(saved.rebuySeats, initialPlayerCount) : [],
+  rebuysClosed: initialRebuysEnabled && canRestoreStructure && saved.rebuysClosed === true,
   startingStack: initialStartingStack,
   levelIndex: canRestoreStructure ? Math.min(Number(saved.levelIndex) || 0, Math.max(0, initialStructure.length - 1)) : 0,
   remainingMs: canRestoreStructure && Number.isFinite(Number(saved.remainingMs)) ? Math.max(0, Number(saved.remainingMs)) : Math.max(1, Number(initialStructure[0]?.duration) || 20) * 60_000,
@@ -348,6 +413,9 @@ function stateSnapshot() {
     chipInventory: state.chipInventory,
     chipDenominations: state.chipDenominations,
     playerCount: state.playerCount,
+    rebuysEnabled: state.rebuysEnabled,
+    rebuySeats: state.rebuySeats,
+    rebuysClosed: state.rebuysClosed,
     startingStack: state.startingStack,
     levelIndex: state.levelIndex,
     remainingMs: state.remainingMs,
@@ -436,25 +504,27 @@ function parseStoredSnapshot(value) {
 
 function applyStoredSnapshot(snapshot) {
   if (!snapshot) return false;
-  clearClockUndo("blinds");
+  if (clockUndo?.kind !== "shot") clearClockUndo();
   state.structureMode = snapshot.structureMode === "manual" ? "manual" : "auto";
   state.autoStructureVersion = AUTO_STRUCTURE_VERSION;
   state.autoHours = [3, 4, 5, 6].includes(Number(snapshot.autoHours)) ? Number(snapshot.autoHours) : 4;
   state.anteEnabled = typeof snapshot.anteEnabled === "boolean" ? snapshot.anteEnabled : false;
   state.chipInventory = normalizeChipInventory(snapshot.chipInventory, snapshot.chipDenominations);
   state.chipDenominations = availableChipDenominations(state.chipInventory);
-  state.playerCount = Math.max(2, Math.floor(Number(snapshot.playerCount) || 8));
+  state.playerCount = clamp(Math.floor(Number(snapshot.playerCount) || DEFAULT_PLAYER_COUNT), 2, 100);
   state.startingStack = Number(snapshot.startingStack) || 3000;
-  const allocation = calculateStartingAllocation(state.startingStack, state.playerCount, state.chipInventory);
-  const inPlay = allocation.items.filter((item) => item.perPlayer > 0).map((item) => item.denomination);
+  state.rebuysEnabled = snapshot.rebuysEnabled === true;
   const restoreStructure = state.structureMode === "manual" || Number(snapshot.autoStructureVersion) === AUTO_STRUCTURE_VERSION;
   state.structure = restoreStructure
     ? snapshot.structure
-    : buildAutomaticStructure(state.startingStack, state.autoHours, state.anteEnabled, state.chipDenominations, inPlay, state.playerCount);
+    : transferAutoStructure(state);
   state.structure.forEach((stage) => {
     if (stage.type === "level") stage.ante = state.anteEnabled ? Number(stage.bb) || 0 : 0;
   });
   state.levelIndex = restoreStructure ? clamp(Number(snapshot.levelIndex) || 0, 0, state.structure.length - 1) : 0;
+  state.rebuySeats = state.rebuysEnabled && restoreStructure ? normalizeRebuySeats(snapshot.rebuySeats, state.playerCount) : [];
+  state.rebuysClosed = state.rebuysEnabled && restoreStructure && snapshot.rebuysClosed === true;
+  closeRebuysAtBreak();
   state.remainingMs = restoreStructure ? Math.max(0, Number(snapshot.remainingMs) || 0) : stageDurationMs();
   state.running = restoreStructure && Boolean(snapshot.running);
   state.endsAt = restoreStructure ? Number(snapshot.endsAt) || null : null;
@@ -549,6 +619,7 @@ function reconcileRunningTimer() {
     state.levelIndex += 1;
     state.endsAt += stageDurationMs();
   }
+  closeRebuysAtBreak();
   if (now >= state.endsAt && state.levelIndex >= state.structure.length - 1) {
     state.remainingMs = 0;
     state.running = false;
@@ -612,6 +683,79 @@ function renderClock() {
   }
   $("#playIcon").textContent = state.running ? "Ⅱ" : "▶";
   $("#playButton").setAttribute("aria-label", state.running ? "Поставить таймер на паузу" : "Запустить таймер");
+  renderRebuyClock();
+}
+
+function closeRebuysAtBreak() {
+  if (!state.rebuysEnabled || state.rebuysClosed) return;
+  const cutoff = firstRebuyBreak(state.structure);
+  if (cutoff >= 0 && state.levelIndex >= cutoff) state.rebuysClosed = true;
+}
+
+function rebuyWindowText() {
+  return firstRebuyBreak(state.structure) >= 0 ? "до первого перерыва" : "до закрытия дилером";
+}
+
+function renderRebuyClock() {
+  $("#rebuyClock").hidden = !state.rebuysEnabled;
+  if (!state.rebuysEnabled) return;
+  const status = $("#rebuyClockStatus");
+  const chipCount = $("#rebuyChipCount");
+  const button = $("#openRebuy");
+  const used = state.rebuySeats.length;
+  const chipsInPlay = state.startingStack * (state.playerCount + used);
+  const closed = state.rebuysClosed || used === state.playerCount;
+  const title = closed ? `Ребаи закрыты · ${used} из ${state.playerCount}` : `Ребаи · ${used} из ${state.playerCount}`;
+  const finishLevel = closed && state.structureMode === "auto"
+    ? state.structure.find((stage) => stage.type === "level" && stage.bb >= chipsInPlay / FINISH_CHIP_DIVISOR)
+    : null;
+  const details = `В игре ${formatNumber(chipsInPlay)} фишек${finishLevel ? ` · финиш около ${formatNumber(finishLevel.sb)}/${formatNumber(finishLevel.bb)}` : ""}`;
+  const label = closed ? "По местам" : "+ Ребай";
+  if (status.textContent !== title) status.textContent = title;
+  if (chipCount.textContent !== details) chipCount.textContent = details;
+  if (button.textContent !== label) button.textContent = label;
+  if (closed && $("#rebuyDialog").open && !$("#closeRebuys").hidden) renderRebuyDialog();
+}
+
+function renderRebuyDialog() {
+  const closed = state.rebuysClosed || state.rebuySeats.length === state.playerCount;
+  const used = new Set(state.rebuySeats);
+  $("#rebuyDialogHint").textContent = closed
+    ? "Отмечены места, которые уже использовали ребай."
+    : `Выберите номер места. Один ребай добавляет ${formatNumber(state.startingStack)} фишек. Ребаи доступны ${rebuyWindowText()}.`;
+  $("#rebuySeats").innerHTML = Array.from({ length: state.playerCount }, (_, index) => {
+    const seat = index + 1;
+    const marked = used.has(seat);
+    const label = `Место ${seat}${marked ? ", ребай использован" : ""}`;
+    return `<button class="outline-button" type="button" data-rebuy-seat="${seat}" aria-label="${label}" ${closed || marked ? "disabled" : ""}>${seat}${marked ? " ✓" : ""}</button>`;
+  }).join("");
+  $("#closeRebuys").hidden = closed;
+}
+
+function openRebuyDialog() {
+  renderRebuyDialog();
+  $("#rebuyDialog").showModal();
+}
+
+function recordRebuy(seat) {
+  if (!state.rebuysEnabled || state.rebuysClosed || !Number.isInteger(seat)
+    || seat < 1 || seat > state.playerCount || state.rebuySeats.includes(seat)) return;
+  rememberClockAction("rebuy");
+  state.rebuySeats = [...state.rebuySeats, seat];
+  saveState();
+  renderRebuyClock();
+  $("#rebuyDialog").close();
+  showToast(`Ребай записан · место ${seat}`);
+}
+
+function closeRebuysManually() {
+  if (!state.rebuysEnabled || state.rebuysClosed) return;
+  rememberClockAction("rebuy");
+  state.rebuysClosed = true;
+  saveState();
+  renderRebuyClock();
+  $("#rebuyDialog").close();
+  showToast("Ребаи закрыты");
 }
 
 function pluralMinutes(value) {
@@ -694,13 +838,16 @@ function shotClockRemainingAt(now) {
 function rememberClockAction(kind, now = Date.now()) {
   if (kind === "shot") {
     clockUndo = { kind, remainingMs: shotClockRemainingAt(now) };
+  } else if (kind === "rebuy") {
+    clockUndo = { kind, rebuySeats: state.rebuySeats, rebuysClosed: state.rebuysClosed };
   } else {
     clockUndo = {
       kind,
       levelIndex: state.levelIndex,
       remainingMs: blindsRemainingAt(now),
       elapsedMs: elapsedAt(now),
-      running: state.running
+      running: state.running,
+      rebuysClosed: state.rebuysClosed
     };
   }
   $("#undoClockAction").disabled = false;
@@ -722,6 +869,8 @@ function undoClockAction() {
     saveShotClock(shotRemaining > 0 ? now + shotRemaining : shotRemaining);
     updateShotClock(now);
   }
+  if (previous.rebuySeats !== undefined) state.rebuySeats = previous.rebuySeats;
+  if (previous.rebuysClosed !== undefined) state.rebuysClosed = previous.rebuysClosed;
   if (previous.kind === "blinds") {
     state.levelIndex = previous.levelIndex;
     state.remainingMs = previous.remainingMs;
@@ -734,6 +883,10 @@ function undoClockAction() {
     saveState();
     updateTelegramClosingProtection();
     renderClock();
+  } else if (previous.kind === "rebuy") {
+    closeRebuysAtBreak();
+    saveState();
+    renderRebuyClock();
   }
   showToast("Действие отменено");
 }
@@ -767,6 +920,7 @@ function resetClockToFirstLevel() {
   reconcileRunningTimer();
   rememberClockAction("blinds", now);
   clockUndo.shotRemainingMs = shotClockRemainingAt(now);
+  clockUndo.rebuySeats = state.rebuySeats;
   const firstLevel = state.structure.findIndex((stage) => stage.type === "level");
   resetTournamentProgress(Math.max(0, firstLevel));
   saveShotClock(null);
@@ -792,11 +946,13 @@ function openTransferDialog() {
   $("#transferDialog").showModal();
 }
 
-function transferAutoStructure({ startingStack, autoHours, anteEnabled, chipInventory, playerCount }) {
+function transferAutoStructure({ startingStack, autoHours, anteEnabled, chipInventory, playerCount, rebuysEnabled }) {
   const inventory = normalizeChipInventory(chipInventory);
-  const allocation = calculateStartingAllocation(startingStack, playerCount, inventory);
-  const inPlay = allocation.items.filter((item) => item.perPlayer > 0).map((item) => item.denomination);
-  return buildAutomaticStructure(startingStack, autoHours, anteEnabled, availableChipDenominations(inventory), inPlay, playerCount);
+  const { starting, rebuyGroups } = calculateTournamentAllocation(startingStack, playerCount, inventory, rebuysEnabled);
+  const inPlay = [...starting.items, ...rebuyGroups.flatMap(({ allocation }) => allocation.items)]
+    .filter((item) => item.perPlayer > 0).map((item) => item.denomination);
+  return buildAutomaticStructure(startingStack, autoHours, anteEnabled, availableChipDenominations(inventory), inPlay, playerCount,
+    rebuysEnabled ? playerCount : 0);
 }
 
 function packTransferStages(structure) {
@@ -820,35 +976,37 @@ function encodeTransfer(snapshot) {
   const stages = packTransferStages(snapshot.structure);
   // Omit the automatic schedule only when regenerating it preserves every stage.
   const hasCustomStages = manual || JSON.stringify(stages) !== JSON.stringify(packTransferStages(transferAutoStructure(snapshot)));
-  if (hasCustomInventory || hasCustomStages) payload.push(hasCustomInventory ? inventory : null);
-  if (hasCustomStages) payload.push(stages);
+  if (hasCustomInventory || hasCustomStages || snapshot.rebuysEnabled) payload.push(hasCustomInventory ? inventory : null);
+  if (hasCustomStages || snapshot.rebuysEnabled) payload.push(hasCustomStages ? stages : null);
+  if (snapshot.rebuysEnabled) payload.push([snapshot.rebuySeats, Number(snapshot.rebuysClosed)]);
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   const encoded = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
-  return TRANSFER_PREFIX + encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return (snapshot.rebuysEnabled ? REBUY_TRANSFER_PREFIX : TRANSFER_PREFIX) + encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function decodeTransfer(value) {
   if (value.length > MAX_TRANSFER_LENGTH) return null;
   const code = value.replace(/\s/g, "");
-  const prefix = [TRANSFER_PREFIX, LEGACY_TRANSFER_PREFIX].find((value) => code.startsWith(value));
+  const prefix = [REBUY_TRANSFER_PREFIX, TRANSFER_PREFIX, LEGACY_TRANSFER_PREFIX].find((value) => code.startsWith(value));
   if (!prefix) return null;
   const encoded = code.slice(prefix.length);
   if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
   try {
     const bytes = Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
     const payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-    return prefix === LEGACY_TRANSFER_PREFIX ? validateTransfer(payload) : unpackTransfer(payload);
+    return prefix === LEGACY_TRANSFER_PREFIX ? validateTransfer(payload) : unpackTransfer(payload, prefix === REBUY_TRANSFER_PREFIX);
   } catch {
     return null;
   }
 }
 
-function unpackTransfer(payload) {
-  if (!Array.isArray(payload) || payload.length < 6 || payload.length > 8) return null;
-  const [levelIndex, remainingMs, elapsedBeforeStart, startingStack, playerCount, flags, inventory, stages] = payload;
+function unpackTransfer(payload, rebuysEnabled = false) {
+  if (!Array.isArray(payload) || (rebuysEnabled ? payload.length !== 9 : payload.length < 6 || payload.length > 8)) return null;
+  const [levelIndex, remainingMs, elapsedBeforeStart, startingStack, playerCount, flags, inventory, stages, rebuyData] = payload;
   if (!Number.isInteger(flags) || flags < 0 || flags > 15) return null;
   if (inventory != null && (!Array.isArray(inventory) || inventory.length > 50 || !inventory.every((pair) => Array.isArray(pair) && pair.length === 2))) return null;
-  if (stages !== undefined && (!Array.isArray(stages) || stages.length > 300 || !stages.every(Array.isArray))) return null;
+  if (stages != null && (!Array.isArray(stages) || stages.length > 300 || !stages.every(Array.isArray))) return null;
+  if (rebuysEnabled && (!Array.isArray(rebuyData) || rebuyData.length !== 2 || !Array.isArray(rebuyData[0]) || ![0, 1].includes(rebuyData[1]))) return null;
   const structure = stages?.map(([duration, second, third, fourth]) => duration < 0
     ? { type: "break", duration: -duration, overtime: second === 1, chipIn: third, chipOut: fourth }
     : { type: "level", duration, sb: second, bb: third, overtime: fourth === 1 });
@@ -860,10 +1018,13 @@ function unpackTransfer(payload) {
     chipInventory: inventory?.map(([denomination, count]) => ({ denomination, count })) ?? structuredClone(DEFAULT_CHIP_INVENTORY),
     startingStack,
     playerCount,
+    rebuysEnabled,
+    rebuySeats: rebuyData?.[0],
+    rebuysClosed: rebuyData?.[1] === 1,
     levelIndex,
     remainingMs,
     elapsedBeforeStart
-  }, stages === undefined);
+  }, stages == null);
 }
 
 function validateTransfer(snapshot, inferAutoStructure = false) {
@@ -874,6 +1035,9 @@ function validateTransfer(snapshot, inferAutoStructure = false) {
   if (!Array.isArray(chipInventory) || !chipInventory.length || chipInventory.length > 50) return null;
   if (!amount(startingStack, 100) || !whole(playerCount, 2, 100) || ![3, 4, 5, 6].includes(snapshot.autoHours)) return null;
   if (!whole(remainingMs, 0) || !whole(elapsedBeforeStart, 0) || typeof snapshot.anteEnabled !== "boolean") return null;
+  const rebuysEnabled = snapshot.rebuysEnabled === true;
+  const rebuySeats = rebuysEnabled ? normalizeRebuySeats(snapshot.rebuySeats, playerCount) : [];
+  if (rebuysEnabled && (!Array.isArray(snapshot.rebuySeats) || snapshot.rebuySeats.length !== rebuySeats.length)) return null;
 
   if (!chipInventory.every((chip) => chip && whole(chip.denomination, 1) && whole(chip.count, 0))) return null;
   if (new Set(chipInventory.map((chip) => chip.denomination)).size !== chipInventory.length) return null;
@@ -884,7 +1048,7 @@ function validateTransfer(snapshot, inferAutoStructure = false) {
   let allocations = 1;
   let allocationWork = 0;
   for (const chip of [...chipInventory].sort((a, b) => a.denomination - b.denomination)) {
-    const count = Math.min(Math.floor(chip.count / playerCount), Math.floor(startingStack / chip.denomination));
+    const count = Math.min(Math.floor(chip.count / (rebuysEnabled ? 1 : playerCount)), Math.floor(startingStack / chip.denomination));
     allocationWork += allocations * count;
     allocations = Math.min(allocations * (count + 1), possibleAmounts);
     if (allocationWork > 4_000_000 || allocations > 50_000) return null;
@@ -911,6 +1075,9 @@ function validateTransfer(snapshot, inferAutoStructure = false) {
     chipInventory,
     startingStack,
     playerCount,
+    rebuysEnabled,
+    rebuySeats,
+    rebuysClosed: rebuysEnabled && snapshot.rebuysClosed === true,
     levelIndex,
     remainingMs,
     elapsedBeforeStart,
@@ -1017,6 +1184,7 @@ function changeLevel(delta, manual = true) {
   if (manual) rememberClockAction("blinds");
   else clearClockUndo("blinds");
   state.levelIndex = nextIndex;
+  closeRebuysAtBreak();
   state.remainingMs = stageDurationMs();
   if (state.running) state.endsAt = Date.now() + state.remainingMs;
   state.potWinners = {};
@@ -1162,6 +1330,11 @@ function renderSchedule() {
   });
   $("#startingStack").value = state.startingStack;
   $("#playerCount").value = state.playerCount;
+  $("#rebuysEnabled").checked = state.rebuysEnabled;
+  $("#rebuyPlan").hidden = !state.rebuysEnabled;
+  if (state.rebuysEnabled) {
+    $("#rebuyPlan").textContent = `До ${state.playerCount} ребаев по ${formatNumber(state.startingStack)} фишек, ${rebuyWindowText()}. План строится на ${formatNumber(state.playerCount * state.startingStack * 2)} фишек с учётом всех ребаев.`;
+  }
   $$('[data-structure-mode]').forEach((button) => button.classList.toggle("is-active", button.dataset.structureMode === state.structureMode));
   $$('[data-auto-hours]').forEach((button) => button.classList.toggle("is-active", Number(button.dataset.autoHours) === state.autoHours));
   $$('[data-ante-mode]').forEach((button) => button.classList.toggle("is-active", (button.dataset.anteMode === "on") === state.anteEnabled));
@@ -1195,7 +1368,9 @@ function renderChipInventory() {
       <button class="inventory-remove" type="button" data-remove-chip="${index}" aria-label="Удалить номинал">×</button>
     </div>`).join("");
 
-  const allocation = calculateStartingAllocation(state.startingStack, state.playerCount, state.chipInventory);
+  const { starting: allocation, rebuyGroups, rebuyCount } = calculateTournamentAllocation(
+    state.startingStack, state.playerCount, state.chipInventory, state.rebuysEnabled
+  );
   const used = allocation.items.filter((item) => item.perPlayer > 0);
   const piecesPerPlayer = allocation.items.reduce((sum, item) => sum + item.perPlayer, 0);
   $("#initialChipPlan").textContent = allocation.exact
@@ -1210,6 +1385,21 @@ function renderChipInventory() {
     <div class="allocation-table-head"><span>Фишка</span><span>Каждому</span><span>В резерве</span></div>
     ${allocation.items.map((item) => `<div class="allocation-table-row"><strong>${formatNumber(item.denomination)}</strong><span>${item.perPlayer} шт.</span><span>${item.reserve} шт.</span></div>`).join("")}
     <div class="allocation-foot">Резерв: ${formatNumber(allocation.reserveValue)} фишек по стоимости. Он остаётся у дилера для размена и ввода крупных номиналов.</div>`;
+  if (state.rebuysEnabled) {
+    const requirements = rebuyGroups.map(({ count, allocation }) => {
+      const chips = allocation.items.filter((chip) => chip.perPlayer > 0)
+        .map((chip) => `${chip.perPlayer} × ${formatNumber(chip.denomination)}`).join(" + ");
+      return `<br />${count} × (${chips})`;
+    }).join("");
+    const warning = rebuyCount < state.playerCount;
+    const message = warning
+      ? `По этой раскладке хватает на ${rebuyCount} из ${state.playerCount} ребаев. Проверьте набор фишек или уменьшите стартовый стек.`
+      : `Подготовьте ${rebuyCount} запасных стеков по ${formatNumber(state.startingStack)} фишек.`;
+    result.insertAdjacentHTML("beforeend", `<div class="allocation-summary${warning ? " is-warning" : ""}">
+      <strong>Резерв на ребаи</strong><br />${message}
+      ${requirements}
+    </div>`);
+  }
 }
 
 function formatChipList(chips) {
@@ -1292,23 +1482,44 @@ function resetTournamentProgress(levelIndex = 0) {
   state.endsAt = null;
   state.tournamentStartedAt = null;
   state.elapsedBeforeStart = 0;
+  state.rebuySeats = [];
+  state.rebuysClosed = false;
   releaseWakeLock();
 }
 
 function applyAutomaticStructure(hours, notify = true) {
-  clearClockUndo("blinds");
+  clearClockUndo();
   state.structureMode = "auto";
   state.autoHours = Number(hours);
   state.autoStructureVersion = AUTO_STRUCTURE_VERSION;
-  const allocation = calculateStartingAllocation(state.startingStack, state.playerCount, state.chipInventory);
-  const inPlay = allocation.items.filter((item) => item.perPlayer > 0).map((item) => item.denomination);
-  state.structure = buildAutomaticStructure(state.startingStack, state.autoHours, state.anteEnabled, state.chipDenominations, inPlay, state.playerCount);
+  state.structure = transferAutoStructure(state);
   resetTournamentProgress();
   saveState();
   renderSchedule();
   renderClock();
   updateTelegramClosingProtection();
   if (notify) showToast(`Рассчитано: ${state.autoHours} ${state.autoHours < 5 ? "часа" : "часов"} чистой игры`);
+}
+
+function setRebuysEnabled(enabled) {
+  if (state.rebuysEnabled === enabled) return;
+  const started = state.running || state.levelIndex > 0 || state.elapsedBeforeStart > 0 || state.rebuySeats.length > 0;
+  if (started && !confirm("Изменить режим ребаев? Записанные ребаи будут сброшены. В режиме «Авто» часы вернутся к первому уровню.")) {
+    $("#rebuysEnabled").checked = state.rebuysEnabled;
+    return;
+  }
+  state.rebuysEnabled = enabled;
+  if (state.structureMode === "auto") {
+    applyAutomaticStructure(state.autoHours, false);
+    return;
+  }
+  clearClockUndo();
+  state.rebuySeats = [];
+  state.rebuysClosed = false;
+  closeRebuysAtBreak();
+  saveState();
+  renderSchedule();
+  renderClock();
 }
 
 function setStructureMode(mode) {
@@ -1532,11 +1743,18 @@ function bindEvents() {
     }
   });
   $("#playerCount").addEventListener("change", (event) => {
-    state.playerCount = clamp(Math.floor(Number(event.target.value) || 8), 2, 100);
+    const players = clamp(Math.floor(Number(event.target.value) || DEFAULT_PLAYER_COUNT), 2, 100);
+    if (state.structureMode === "manual" && state.rebuySeats.some((seat) => seat > players)) {
+      event.target.value = state.playerCount;
+      return showToast("Сначала сбросьте турнир: на этих местах уже записаны ребаи.");
+    }
+    state.playerCount = players;
     if (state.structureMode === "auto") applyAutomaticStructure(state.autoHours);
     else {
+      clearClockUndo("rebuy");
       saveState();
       renderSchedule();
+      renderRebuyClock();
     }
   });
   $("#addChipDenomination").addEventListener("click", addChipDenomination);
@@ -1566,6 +1784,13 @@ function bindEvents() {
   $("#addBreak").addEventListener("click", () => addStage("break"));
   $("#resetStructure").addEventListener("click", resetStructure);
   $("#soundTest").addEventListener("click", playSoundTest);
+  $("#rebuysEnabled").addEventListener("change", (event) => setRebuysEnabled(event.target.checked));
+  $("#openRebuy").addEventListener("click", openRebuyDialog);
+  $("#rebuySeats").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-rebuy-seat]");
+    if (button) recordRebuy(Number(button.dataset.rebuySeat));
+  });
+  $("#closeRebuys").addEventListener("click", closeRebuysManually);
   $$('[data-structure-mode]').forEach((button) => button.addEventListener("click", () => setStructureMode(button.dataset.structureMode)));
   $$('[data-auto-hours]').forEach((button) => button.addEventListener("click", () => applyAutomaticStructure(Number(button.dataset.autoHours))));
   $$('[data-ante-mode]').forEach((button) => button.addEventListener("click", () => setAnteMode(button.dataset.anteMode === "on")));
@@ -1618,6 +1843,7 @@ function updatePlayerFromInput(event) {
 
 function initialize() {
   reconcileRunningTimer();
+  closeRebuysAtBreak();
   if (saved.remainingMs == null && !state.running) state.remainingMs = stageDurationMs();
   bindEvents();
   renderClock();
@@ -1626,7 +1852,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=20");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=21");
 }
 
 initialize();
