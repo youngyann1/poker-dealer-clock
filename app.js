@@ -2,6 +2,8 @@ const STORAGE_KEY = "poker-dealer-clock-v1";
 const TELEGRAM_STORAGE_KEY = "poker_clock_state_v2";
 const SHOT_CLOCK_STORAGE_KEY = "poker-shot-clock-end";
 const SHOT_CLOCK_DURATION_MS = 30_000;
+const TRANSFER_PREFIX = "PC1.";
+const MAX_TRANSFER_LENGTH = 80_000;
 const telegramSdk = window.Telegram?.WebApp || null;
 const telegram = telegramSdk && (telegramSdk.initData || (telegramSdk.platform && telegramSdk.platform !== "unknown")) ? telegramSdk : null;
 
@@ -317,6 +319,7 @@ const state = {
 
 let audioContext = null;
 let shotClockEndsAt = loadShotClock();
+let clockUndo = null;
 let wakeLock = null;
 let toastTimer = null;
 let telegramSaveTimer = null;
@@ -430,6 +433,7 @@ function parseStoredSnapshot(value) {
 
 function applyStoredSnapshot(snapshot) {
   if (!snapshot) return false;
+  clearClockUndo("blinds");
   state.structureMode = snapshot.structureMode === "manual" ? "manual" : "auto";
   state.autoStructureVersion = AUTO_STRUCTURE_VERSION;
   state.autoHours = [3, 4, 5, 6].includes(Number(snapshot.autoHours)) ? Number(snapshot.autoHours) : 4;
@@ -498,6 +502,7 @@ function resumeFromBackground() {
   const wasRunning = state.running;
   reconcileRunningTimer();
   if (previousIndex !== state.levelIndex || wasRunning !== state.running) {
+    clearClockUndo("blinds");
     saveState();
     if (wasRunning && document.visibilityState === "visible") playAlarm();
   }
@@ -636,6 +641,7 @@ function saveShotClock(endsAt) {
 
 function toggleShotClock() {
   const now = Date.now();
+  rememberClockAction("shot", now);
   if (shotClockEndsAt > now) {
     saveShotClock(null);
   } else {
@@ -669,17 +675,212 @@ function updateShotClock(now = Date.now()) {
   if (expired && document.visibilityState === "visible") playShotClockAlarm();
 }
 
-async function toggleTimer() {
+function blindsRemainingAt(now) {
+  return state.running && state.endsAt ? Math.max(0, state.endsAt - now) : state.remainingMs;
+}
+
+function elapsedAt(now) {
+  return state.elapsedBeforeStart + (state.tournamentStartedAt ? Math.max(0, now - state.tournamentStartedAt) : 0);
+}
+
+function rememberClockAction(kind, now = Date.now()) {
+  if (kind === "shot") {
+    clockUndo = { kind, remainingMs: shotClockEndsAt === null ? null : Math.max(0, shotClockEndsAt - now) };
+  } else {
+    clockUndo = {
+      kind,
+      levelIndex: state.levelIndex,
+      remainingMs: blindsRemainingAt(now),
+      elapsedMs: elapsedAt(now),
+      running: state.running
+    };
+  }
+  $("#undoClockAction").disabled = false;
+}
+
+function clearClockUndo(kind) {
+  if (kind && clockUndo?.kind !== kind) return;
+  clockUndo = null;
+  $("#undoClockAction").disabled = true;
+}
+
+function undoClockAction() {
+  if (!clockUndo) return;
+  const previous = clockUndo;
+  const now = Date.now();
+  clearClockUndo();
+  if (previous.kind === "shot") {
+    saveShotClock(previous.remainingMs > 0 ? now + previous.remainingMs : previous.remainingMs);
+    updateShotClock(now);
+  } else {
+    state.levelIndex = previous.levelIndex;
+    state.remainingMs = previous.remainingMs;
+    state.running = previous.running;
+    state.endsAt = previous.running ? now + previous.remainingMs : null;
+    state.tournamentStartedAt = previous.running ? now : null;
+    state.elapsedBeforeStart = previous.elapsedMs;
+    if (state.running) requestWakeLock();
+    else releaseWakeLock();
+    saveState();
+    updateTelegramClosingProtection();
+    renderClock();
+  }
+  showToast("Действие отменено");
+}
+
+function showTransferStatus(message, isError = false) {
+  const status = $("#transferStatus");
+  status.textContent = message;
+  status.classList.toggle("is-error", isError);
+}
+
+function openTransferDialog() {
+  $("#transferExport").hidden = true;
+  $("#transferCode").value = "";
+  showTransferStatus("");
+  $("#transferDialog").showModal();
+}
+
+function encodeTransfer(snapshot) {
+  const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
+  const encoded = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+  return TRANSFER_PREFIX + encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeTransfer(value) {
+  if (value.length > MAX_TRANSFER_LENGTH) return null;
+  const code = value.replace(/\s/g, "");
+  if (!code.startsWith(TRANSFER_PREFIX)) return null;
+  const encoded = code.slice(TRANSFER_PREFIX.length);
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+  try {
+    const bytes = Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
+    return validateTransfer(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+  } catch {
+    return null;
+  }
+}
+
+function validateTransfer(snapshot) {
+  const whole = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
+  const amount = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isFinite(value) && value >= min && value <= max;
+  if (!snapshot || !["auto", "manual"].includes(snapshot.structureMode)) return null;
+  const { structure, chipInventory, startingStack, playerCount, levelIndex, remainingMs, elapsedBeforeStart } = snapshot;
+  if (!Array.isArray(structure) || !structure.length || structure.length > 300 || !whole(levelIndex, 0, structure.length - 1)) return null;
+  if (!Array.isArray(chipInventory) || !chipInventory.length || chipInventory.length > 50) return null;
+  if (!amount(startingStack, 100) || !whole(playerCount, 2, 100) || ![3, 4, 5, 6].includes(snapshot.autoHours)) return null;
+  if (!whole(remainingMs, 0) || !whole(elapsedBeforeStart, 0) || typeof snapshot.anteEnabled !== "boolean") return null;
+
+  const chipNotes = (values) => values === undefined || (Array.isArray(values) && values.length <= 50 && values.every((value) => whole(value, 1)));
+  if (!structure.every((stage) => {
+    if (!stage || !amount(stage.duration, 1, Number.MAX_SAFE_INTEGER / 60_000)) return false;
+    if (stage.type === "break") return chipNotes(stage.chipIn) && chipNotes(stage.chipOut);
+    return stage.type === "level" && amount(stage.sb, 0) && amount(stage.bb, 0);
+  })) return null;
+  if (!chipInventory.every((chip) => chip && whole(chip.denomination, 1) && whole(chip.count, 0))) return null;
+  if (new Set(chipInventory.map((chip) => chip.denomination)).size !== chipInventory.length) return null;
+
+  // Bound the work needed to rebuild the chip allocation from a pasted code.
+  const unit = chipInventory.reduce((value, chip) => gcd(value, chip.denomination), 0);
+  const possibleAmounts = Math.floor(startingStack / unit) + 1;
+  let allocations = 1;
+  let allocationWork = 0;
+  for (const chip of [...chipInventory].sort((a, b) => a.denomination - b.denomination)) {
+    const count = Math.min(Math.floor(chip.count / playerCount), Math.floor(startingStack / chip.denomination));
+    allocationWork += allocations * count;
+    allocations = Math.min(allocations * (count + 1), possibleAmounts);
+    if (allocationWork > 4_000_000 || allocations > 50_000) return null;
+  }
+
+  return {
+    structure: structure.map((stage) => stage.type === "break"
+      ? { type: "break", duration: stage.duration, overtime: stage.overtime === true, chipIn: stage.chipIn, chipOut: stage.chipOut }
+      : { type: "level", duration: stage.duration, sb: stage.sb, bb: stage.bb, overtime: stage.overtime === true }),
+    structureMode: snapshot.structureMode,
+    autoStructureVersion: AUTO_STRUCTURE_VERSION,
+    autoHours: snapshot.autoHours,
+    anteEnabled: snapshot.anteEnabled,
+    chipInventory,
+    startingStack,
+    playerCount,
+    levelIndex,
+    remainingMs,
+    elapsedBeforeStart,
+    running: false
+  };
+}
+
+function createTransfer() {
+  const now = Date.now();
+  reconcileRunningTimer();
+  const snapshot = validateTransfer({
+    ...stateSnapshot(),
+    remainingMs: Math.round(blindsRemainingAt(now)),
+    elapsedBeforeStart: Math.round(elapsedAt(now))
+  });
+  const code = snapshot ? encodeTransfer(snapshot) : "";
+  if (!code || code.length > MAX_TRANSFER_LENGTH) {
+    showTransferStatus("Не удалось создать код для этой структуры.", true);
+    return;
+  }
+  if (state.running) {
+    rememberClockAction("blinds", now);
+    pauseBlinds(now);
+  }
+  saveState();
+  renderClock();
+  updateTelegramClosingProtection();
+  $("#transferCode").value = code;
+  $("#transferExport").hidden = false;
+  showTransferStatus("Код готов. Скопируйте его и отправьте новому дилеру.");
+}
+
+async function copyTransfer() {
+  const field = $("#transferCode");
+  try {
+    await navigator.clipboard.writeText(field.value);
+    showTransferStatus("Код скопирован.");
+  } catch {
+    field.focus();
+    field.select();
+    showTransferStatus("Скопируйте выделенный код через меню телефона.");
+  }
+}
+
+function importTransfer() {
+  const field = $("#transferInput");
+  const snapshot = decodeTransfer(field.value);
+  if (!snapshot) {
+    showTransferStatus("Код не распознан. Скопируйте его целиком и попробуйте снова.", true);
+    return;
+  }
+  if (!confirm("Принять турнир и заменить текущую структуру и время?")) return;
+  clearClockUndo();
+  applyStoredSnapshot(snapshot);
+  releaseWakeLock();
+  saveState();
+  updateTelegramClosingProtection();
+  renderClock();
+  renderSchedule();
+  field.value = "";
+  $("#transferDialog").close();
+  showToast("Турнир принят. Для продолжения нажмите ▶");
+}
+
+function pauseBlinds(now) {
+  state.remainingMs = blindsRemainingAt(now);
+  state.elapsedBeforeStart = elapsedAt(now);
+  state.running = false;
+  state.endsAt = null;
+  state.tournamentStartedAt = null;
+  releaseWakeLock();
+}
+
+function toggleTimer() {
+  rememberClockAction("blinds");
   unlockAudio();
   if (state.running) {
-    state.remainingMs = Math.max(0, state.endsAt - Date.now());
-    state.running = false;
-    state.endsAt = null;
-    if (state.tournamentStartedAt) {
-      state.elapsedBeforeStart += Date.now() - state.tournamentStartedAt;
-      state.tournamentStartedAt = null;
-    }
-    releaseWakeLock();
+    pauseBlinds(Date.now());
   } else {
     if (state.remainingMs <= 0) state.remainingMs = stageDurationMs();
     state.running = true;
@@ -693,6 +894,7 @@ async function toggleTimer() {
 }
 
 function adjustMinute(delta) {
+  rememberClockAction("blinds");
   const current = state.running ? Math.max(0, state.endsAt - Date.now()) : state.remainingMs;
   state.remainingMs = Math.max(0, current + delta * 60_000);
   if (state.running) state.endsAt = Date.now() + state.remainingMs;
@@ -701,9 +903,11 @@ function adjustMinute(delta) {
   showToast(delta > 0 ? "Добавлена 1 минута" : "Убрана 1 минута");
 }
 
-function changeLevel(delta) {
+function changeLevel(delta, manual = true) {
   const nextIndex = clamp(state.levelIndex + delta, 0, state.structure.length - 1);
   if (nextIndex === state.levelIndex && delta !== 0) return;
+  if (manual) rememberClockAction("blinds");
+  else clearClockUndo("blinds");
   state.levelIndex = nextIndex;
   state.remainingMs = stageDurationMs();
   if (state.running) state.endsAt = Date.now() + state.remainingMs;
@@ -720,8 +924,9 @@ function timerTick() {
     const before = state.remainingMs;
     state.remainingMs = Math.max(0, state.endsAt - Date.now());
     if (state.remainingMs <= 0) {
-      if (state.levelIndex < state.structure.length - 1) changeLevel(1);
+      if (state.levelIndex < state.structure.length - 1) changeLevel(1, false);
       else {
+        clearClockUndo("blinds");
         playAlarm();
         state.running = false;
         state.endsAt = null;
@@ -906,6 +1111,7 @@ function compactField(label, value, key, index) {
 
 function updateStage(index, key, value) {
   if (state.structureMode !== "manual") return;
+  clearClockUndo("blinds");
   const number = Math.max(key === "duration" ? 1 : 0, Number(value) || 0);
   state.structure[index][key] = number;
   if (key === "bb" && state.structure[index].type === "level") state.structure[index].ante = state.anteEnabled ? number : 0;
@@ -920,6 +1126,7 @@ function updateStage(index, key, value) {
 function deleteStage(index) {
   if (state.structureMode !== "manual") return;
   if (state.structure.length <= 1) return showToast("Нужен хотя бы один уровень");
+  clearClockUndo("blinds");
   state.structure.splice(index, 1);
   if (index < state.levelIndex) state.levelIndex -= 1;
   state.levelIndex = clamp(state.levelIndex, 0, state.structure.length - 1);
@@ -950,6 +1157,7 @@ function resetStructure() {
 }
 
 function resetTournamentProgress() {
+  clearClockUndo("blinds");
   state.levelIndex = 0;
   state.remainingMs = stageDurationMs();
   state.running = false;
@@ -1169,6 +1377,11 @@ function bindEvents() {
   $("#previousLevel").addEventListener("click", () => changeLevel(-1));
   $("#nextLevel").addEventListener("click", () => changeLevel(1));
   $("#shotClockButton").addEventListener("click", toggleShotClock);
+  $("#undoClockAction").addEventListener("click", undoClockAction);
+  $("#openTransfer").addEventListener("click", openTransferDialog);
+  $("#createTransfer").addEventListener("click", createTransfer);
+  $("#copyTransfer").addEventListener("click", copyTransfer);
+  $("#importTransfer").addEventListener("click", importTransfer);
   $("#startingStack").addEventListener("change", (event) => {
     state.startingStack = Math.max(100, Number(event.target.value) || 3000);
     if (state.structureMode === "auto") applyAutomaticStructure(state.autoHours);
@@ -1272,7 +1485,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=11");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=12");
 }
 
 initialize();

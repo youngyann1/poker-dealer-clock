@@ -11,7 +11,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=10" />
+    <link rel="stylesheet" href="./styles.css?v=12" />
     <script src="https://telegram.org/js/telegram-web-app.js?64"></script>
     <title>Poker Dealer Clock</title>
   </head>
@@ -81,6 +81,10 @@
             </div>
             <span class="shot-clock-status" id="shotClockStatus" role="status"></span>
             <button class="shot-clock-button" id="shotClockButton" type="button">Старт</button>
+          </div>
+          <div class="clock-tools">
+            <button class="mini-button" id="undoClockAction" type="button" disabled>Отменить действие</button>
+            <button class="mini-button" id="openTransfer" type="button">Передать турнир</button>
           </div>
         </section>
 
@@ -218,7 +222,31 @@
       </nav>
     </div>
 
+    <dialog class="transfer-dialog" id="transferDialog" aria-labelledby="transferTitle">
+      <div class="section-heading">
+        <h2 id="transferTitle">Передача турнира</h2>
+        <form method="dialog"><button class="mini-button" type="submit">Закрыть</button></form>
+      </div>
+      <section class="transfer-section" aria-labelledby="sendTransferTitle">
+        <h3 id="sendTransferTitle">Отправить код</h3>
+        <p>Создание кода поставит часы блайндов на паузу. Отправьте код новому дилеру.</p>
+        <button class="outline-button" id="createTransfer" type="button">Создать код</button>
+        <div id="transferExport" hidden>
+          <label class="field-label" for="transferCode">Код турнира</label>
+          <textarea class="transfer-code" id="transferCode" rows="2" readonly spellcheck="false"></textarea>
+          <button class="mini-button" id="copyTransfer" type="button">Скопировать код</button>
+        </div>
+      </section>
+      <section class="transfer-section" aria-labelledby="receiveTransferTitle">
+        <h3 id="receiveTransferTitle">Принять турнир</h3>
+        <label class="field-label" for="transferInput">Вставьте код от дилера</label>
+        <textarea class="transfer-code" id="transferInput" rows="2" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        <p>Импорт заменит текущую структуру и время. Для продолжения нажмите ▶ на экране часов.</p>
+        <button class="outline-button" id="importTransfer" type="button">Принять турнир</button>
+      </section>
+      <p class="transfer-status" id="transferStatus" role="status"></p>
+    </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="./app.js?v=11"></script>
+    <script src="./app.js?v=12"></script>
   </body>
 </html>

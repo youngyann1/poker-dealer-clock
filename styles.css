@@ -222,6 +222,42 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
   color: #aebbd0;
   font-size: 0.74rem;
 }
+.clock-tools { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.clock-tools .mini-button { min-height: 44px; font-size: .875rem; }
+.clock-tools .mini-button:disabled { opacity: .45; cursor: default; }
+.transfer-dialog {
+  width: min(calc(100% - 28px), 480px);
+  max-height: 85vh;
+  max-height: 85dvh;
+  padding: 18px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--text);
+}
+.transfer-dialog::backdrop { background: rgba(0, 0, 0, .68); }
+.transfer-dialog .section-heading { display: flex; align-items: center; gap: 8px; }
+.transfer-dialog h2 { font-size: 1.25rem; }
+.transfer-section { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 14px; }
+.transfer-section h3 { margin: 0 0 8px; font-size: 1rem; }
+.transfer-section p, .transfer-status { margin: 8px 0; color: var(--muted); font-size: .875rem; line-height: 1.4; }
+.transfer-status { color: var(--cyan); }
+.transfer-status.is-error { color: var(--danger); }
+.transfer-status:empty { display: none; }
+.transfer-section button { width: 100%; margin-top: 4px; min-height: 44px; }
+#transferExport { margin-top: 12px; }
+.transfer-code {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #07111e;
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  resize: vertical;
+}
 
 .section-heading { justify-content: space-between; margin-bottom: 18px; }
 .settings-card, .mode-card, .preset-card, .info-card, .schedule-item, .players-table, .pot-card, .payout-summary {
