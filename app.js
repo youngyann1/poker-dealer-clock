@@ -1060,7 +1060,7 @@ function unlockAudio() {
     if (!audioContext) {
       const context = new Audio();
       const master = context.createGain();
-      master.gain.value = 8;
+      master.gain.value = 16;
       master.connect(context.destination);
 
       audioMaster = master;
@@ -1090,7 +1090,7 @@ function tone(frequency, duration, gain, delay = 0, release = .04) {
   } catch { /* The countdowns remain usable if audio fails. */ }
 }
 
-function playTick() { tone(710, 0.08, 0.045); }
+function playTick() { tone(710, 0.08, 0.0675); }
 
 function playShotClockAlarm(delay = 0) {
   tone(880, .16, .60, delay);
@@ -1626,7 +1626,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=19");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=20");
 }
 
 initialize();
