@@ -319,6 +319,7 @@ const state = {
 };
 
 let audioContext = null;
+let audioMaster = null;
 let shotClockEndsAt = loadShotClock();
 let clockUndo = null;
 let wakeLock = null;
@@ -1008,7 +1009,22 @@ function unlockAudio() {
   const Audio = window.AudioContext || window.webkitAudioContext;
   if (!Audio) return;
   try {
-    if (!audioContext) audioContext = new Audio();
+    if (!audioContext) {
+      const context = new Audio();
+      const master = context.createGain();
+      master.gain.value = 2;
+
+      const limiter = context.createDynamicsCompressor();
+      limiter.threshold.value = -2;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = .003;
+      limiter.release.value = .08;
+      master.connect(limiter).connect(context.destination);
+
+      audioMaster = master;
+      audioContext = context;
+    }
     if (audioContext.state !== "running") audioContext.resume().catch(() => {});
   } catch { /* Timers still work if the device blocks audio. */ }
 }
@@ -1027,7 +1043,7 @@ function tone(frequency, duration, gain, delay = 0, release = .04) {
     volume.gain.exponentialRampToValueAtTime(gain, start + 0.015);
     volume.gain.setValueAtTime(gain, end - release);
     volume.gain.exponentialRampToValueAtTime(0.0001, end);
-    osc.connect(volume).connect(audioContext.destination);
+    osc.connect(volume).connect(audioMaster);
     osc.start(start);
     osc.stop(end);
   } catch { /* The countdowns remain usable if audio fails. */ }
@@ -1544,7 +1560,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=16");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=17");
 }
 
 initialize();
