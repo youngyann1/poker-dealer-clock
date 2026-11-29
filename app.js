@@ -322,6 +322,7 @@ let audioContext = null;
 let audioMaster = null;
 let shotClockEndsAt = loadShotClock();
 let clockUndo = null;
+let savedBadgeSlide = null;
 let wakeLock = null;
 let toastTimer = null;
 let telegramSaveTimer = null;
@@ -686,9 +687,13 @@ function elapsedAt(now) {
   return state.elapsedBeforeStart + (state.tournamentStartedAt ? Math.max(0, now - state.tournamentStartedAt) : 0);
 }
 
+function shotClockRemainingAt(now) {
+  return shotClockEndsAt === null ? null : Math.max(0, shotClockEndsAt - now);
+}
+
 function rememberClockAction(kind, now = Date.now()) {
   if (kind === "shot") {
-    clockUndo = { kind, remainingMs: shotClockEndsAt === null ? null : Math.max(0, shotClockEndsAt - now) };
+    clockUndo = { kind, remainingMs: shotClockRemainingAt(now) };
   } else {
     clockUndo = {
       kind,
@@ -712,10 +717,12 @@ function undoClockAction() {
   const previous = clockUndo;
   const now = Date.now();
   clearClockUndo();
-  if (previous.kind === "shot") {
-    saveShotClock(previous.remainingMs > 0 ? now + previous.remainingMs : previous.remainingMs);
+  const shotRemaining = previous.kind === "shot" ? previous.remainingMs : previous.shotRemainingMs;
+  if (shotRemaining !== undefined) {
+    saveShotClock(shotRemaining > 0 ? now + shotRemaining : shotRemaining);
     updateShotClock(now);
-  } else {
+  }
+  if (previous.kind === "blinds") {
     state.levelIndex = previous.levelIndex;
     state.remainingMs = previous.remainingMs;
     state.running = previous.running;
@@ -729,6 +736,47 @@ function undoClockAction() {
     renderClock();
   }
   showToast("Действие отменено");
+}
+
+function setClockResetOpen(open) {
+  const reset = $("#resetClock");
+  if (reset.hidden === !open) return;
+  const badge = $("#telegramStatus");
+  const animateBadge = !badge.hidden && typeof badge.animate === "function"
+    && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const before = animateBadge ? badge.getBoundingClientRect().left : 0;
+  savedBadgeSlide?.cancel();
+
+  $("#levelStrip").classList.toggle("is-reset-open", open);
+  $("#levelLabel").setAttribute("aria-expanded", String(open));
+  reset.hidden = !open;
+
+  if (animateBadge) {
+    const offset = before - badge.getBoundingClientRect().left;
+    if (Math.abs(offset) >= 1) {
+      savedBadgeSlide = badge.animate(
+        [{ transform: `translateX(${offset}px)` }, { transform: "translateX(0)" }],
+        { duration: 200, easing: "ease-out" }
+      );
+    }
+  }
+}
+
+function resetClockToFirstLevel() {
+  const now = Date.now();
+  reconcileRunningTimer();
+  rememberClockAction("blinds", now);
+  clockUndo.shotRemainingMs = shotClockRemainingAt(now);
+  const firstLevel = state.structure.findIndex((stage) => stage.type === "level");
+  resetTournamentProgress(Math.max(0, firstLevel));
+  saveShotClock(null);
+  updateShotClock(now);
+  setClockResetOpen(false);
+  $("#levelLabel").focus({ preventScroll: true });
+  saveState();
+  renderClock();
+  updateTelegramClosingProtection();
+  showToast("Часы сброшены к первому уровню");
 }
 
 function showTransferStatus(message, isError = false) {
@@ -1012,10 +1060,10 @@ function unlockAudio() {
     if (!audioContext) {
       const context = new Audio();
       const master = context.createGain();
-      master.gain.value = 2;
+      master.gain.value = 4;
 
       const limiter = context.createDynamicsCompressor();
-      limiter.threshold.value = -2;
+      limiter.threshold.value = -1;
       limiter.knee.value = 0;
       limiter.ratio.value = 20;
       limiter.attack.value = .003;
@@ -1231,9 +1279,8 @@ function resetStructure() {
   applyAutomaticStructure(state.autoHours);
 }
 
-function resetTournamentProgress() {
-  clearClockUndo("blinds");
-  state.levelIndex = 0;
+function resetTournamentProgress(levelIndex = 0) {
+  state.levelIndex = levelIndex;
   state.remainingMs = stageDurationMs();
   state.running = false;
   state.endsAt = null;
@@ -1243,6 +1290,7 @@ function resetTournamentProgress() {
 }
 
 function applyAutomaticStructure(hours, notify = true) {
+  clearClockUndo("blinds");
   state.structureMode = "auto";
   state.autoHours = Number(hours);
   state.autoStructureVersion = AUTO_STRUCTURE_VERSION;
@@ -1451,8 +1499,19 @@ function bindEvents() {
   $("#plusMinute").addEventListener("click", () => adjustMinute(1));
   $("#previousLevel").addEventListener("click", () => changeLevel(-1));
   $("#nextLevel").addEventListener("click", () => changeLevel(1));
+  $("#levelLabel").addEventListener("click", () => setClockResetOpen($("#resetClock").hidden));
+  $("#resetClock").addEventListener("click", resetClockToFirstLevel);
   $("#shotClock").addEventListener("click", toggleShotClock);
   $("#undoClockAction").addEventListener("click", undoClockAction);
+  document.addEventListener("click", (event) => {
+    if (!$("#resetClock").hidden && !$("#levelActions").contains(event.target)) setClockResetOpen(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !$("#resetClock").hidden) {
+      setClockResetOpen(false);
+      $("#levelLabel").focus({ preventScroll: true });
+    }
+  });
   $("#openTransfer").addEventListener("click", openTransferDialog);
   $("#createTransfer").addEventListener("click", createTransfer);
   $("#copyTransfer").addEventListener("click", copyTransfer);
@@ -1560,7 +1619,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=17");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=18");
 }
 
 initialize();

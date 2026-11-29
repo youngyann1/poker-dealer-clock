@@ -89,8 +89,23 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
   gap: 6px;
   margin-bottom: 10px;
 }
-.level-strip .pill { justify-self: start; }
-.level-strip .sync-badge { grid-column: 2; justify-self: center; }
+.level-strip.is-reset-open { grid-template-columns: minmax(0, max-content) minmax(66px, 1fr) auto; }
+.level-actions { display: flex; align-items: center; gap: 5px; min-width: 0; justify-self: start; }
+.level-actions button { min-height: 44px; cursor: pointer; touch-action: none; }
+.level-actions .level-toggle { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.level-actions .level-reset {
+  flex: none;
+  padding-inline: 9px;
+  color: #ffb3bf;
+  border-color: rgba(255, 107, 122, .32);
+  background: rgba(255, 107, 122, .1);
+}
+.level-reset:not([hidden]) { animation: reveal-level-reset 150ms ease-out 105ms both; }
+@keyframes reveal-level-reset {
+  from { opacity: 0; transform: translateX(-5px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.level-strip .sync-badge { grid-column: 2; justify-self: center; min-width: 0; max-width: min(100%, 132px); }
 .level-strip .muted { grid-column: 3; justify-self: end; text-align: right; }
 .pill {
   padding: 7px 11px;

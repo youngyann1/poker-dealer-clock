@@ -11,7 +11,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=16" />
+    <link rel="stylesheet" href="./styles.css?v=18" />
     <script src="https://telegram.org/js/telegram-web-app.js?64"></script>
     <title>Poker Dealer Clock</title>
   </head>
@@ -23,8 +23,11 @@
 
       <main>
         <section class="view is-active" id="clockView" data-view="clock" aria-labelledby="clockTab">
-          <div class="level-strip">
-            <span class="pill" id="levelLabel">Уровень 1</span>
+          <div class="level-strip" id="levelStrip">
+            <div class="level-actions" id="levelActions">
+              <button class="pill level-toggle" id="levelLabel" type="button" aria-expanded="false" aria-controls="resetClock">Уровень 1</button>
+              <button class="level-reset mini-button" id="resetClock" type="button" hidden>Сброс</button>
+            </div>
             <span class="sync-badge" id="telegramStatus" hidden>Telegram</span>
             <span class="muted" id="levelDuration">15 минут</span>
           </div>
@@ -240,6 +243,6 @@
       <p class="transfer-status" id="transferStatus" role="status"></p>
     </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="./app.js?v=17"></script>
+    <script src="./app.js?v=18"></script>
   </body>
 </html>
