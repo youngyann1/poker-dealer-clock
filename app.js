@@ -2,7 +2,8 @@ const STORAGE_KEY = "poker-dealer-clock-v1";
 const TELEGRAM_STORAGE_KEY = "poker_clock_state_v2";
 const SHOT_CLOCK_STORAGE_KEY = "poker-shot-clock-end";
 const SHOT_CLOCK_DURATION_MS = 30_000;
-const TRANSFER_PREFIX = "PC1.";
+const TRANSFER_PREFIX = "PC2.";
+const LEGACY_TRANSFER_PREFIX = "PC1.";
 const MAX_TRANSFER_LENGTH = 80_000;
 const telegramSdk = window.Telegram?.WebApp || null;
 const telegram = telegramSdk && (telegramSdk.initData || (telegramSdk.platform && telegramSdk.platform !== "unknown")) ? telegramSdk : null;
@@ -741,8 +742,37 @@ function openTransferDialog() {
   $("#transferDialog").showModal();
 }
 
+function transferAutoStructure({ startingStack, autoHours, anteEnabled, chipInventory, playerCount }) {
+  const inventory = normalizeChipInventory(chipInventory);
+  const allocation = calculateStartingAllocation(startingStack, playerCount, inventory);
+  const inPlay = allocation.items.filter((item) => item.perPlayer > 0).map((item) => item.denomination);
+  return buildAutomaticStructure(startingStack, autoHours, anteEnabled, availableChipDenominations(inventory), inPlay, playerCount);
+}
+
+function packTransferStages(structure) {
+  return structure.map((stage) => {
+    if (stage.type === "break") {
+      return [-stage.duration, Number(Boolean(stage.overtime)), stage.chipIn || [], stage.chipOut || []];
+    }
+    const level = [stage.duration, stage.sb, stage.bb];
+    if (stage.overtime) level.push(1);
+    return level;
+  });
+}
+
 function encodeTransfer(snapshot) {
-  const bytes = new TextEncoder().encode(JSON.stringify(snapshot));
+  const manual = snapshot.structureMode === "manual";
+  const flags = (snapshot.autoHours - 3) | (snapshot.anteEnabled ? 4 : 0) | (manual ? 8 : 0);
+  const payload = [snapshot.levelIndex, snapshot.remainingMs, snapshot.elapsedBeforeStart, snapshot.startingStack, snapshot.playerCount, flags];
+  const inventory = snapshot.chipInventory.map(({ denomination, count }) => [denomination, count]);
+  const defaultInventory = DEFAULT_CHIP_INVENTORY.map(({ denomination, count }) => [denomination, count]);
+  const hasCustomInventory = JSON.stringify(inventory) !== JSON.stringify(defaultInventory);
+  const stages = packTransferStages(snapshot.structure);
+  // Omit the automatic schedule only when regenerating it preserves every stage.
+  const hasCustomStages = manual || JSON.stringify(stages) !== JSON.stringify(packTransferStages(transferAutoStructure(snapshot)));
+  if (hasCustomInventory || hasCustomStages) payload.push(hasCustomInventory ? inventory : null);
+  if (hasCustomStages) payload.push(stages);
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
   const encoded = btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
   return TRANSFER_PREFIX + encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
@@ -750,33 +780,51 @@ function encodeTransfer(snapshot) {
 function decodeTransfer(value) {
   if (value.length > MAX_TRANSFER_LENGTH) return null;
   const code = value.replace(/\s/g, "");
-  if (!code.startsWith(TRANSFER_PREFIX)) return null;
-  const encoded = code.slice(TRANSFER_PREFIX.length);
+  const prefix = [TRANSFER_PREFIX, LEGACY_TRANSFER_PREFIX].find((value) => code.startsWith(value));
+  if (!prefix) return null;
+  const encoded = code.slice(prefix.length);
   if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
   try {
     const bytes = Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (char) => char.charCodeAt(0));
-    return validateTransfer(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+    const payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return prefix === LEGACY_TRANSFER_PREFIX ? validateTransfer(payload) : unpackTransfer(payload);
   } catch {
     return null;
   }
 }
 
-function validateTransfer(snapshot) {
+function unpackTransfer(payload) {
+  if (!Array.isArray(payload) || payload.length < 6 || payload.length > 8) return null;
+  const [levelIndex, remainingMs, elapsedBeforeStart, startingStack, playerCount, flags, inventory, stages] = payload;
+  if (!Number.isInteger(flags) || flags < 0 || flags > 15) return null;
+  if (inventory != null && (!Array.isArray(inventory) || inventory.length > 50 || !inventory.every((pair) => Array.isArray(pair) && pair.length === 2))) return null;
+  if (stages !== undefined && (!Array.isArray(stages) || stages.length > 300 || !stages.every(Array.isArray))) return null;
+  const structure = stages?.map(([duration, second, third, fourth]) => duration < 0
+    ? { type: "break", duration: -duration, overtime: second === 1, chipIn: third, chipOut: fourth }
+    : { type: "level", duration, sb: second, bb: third, overtime: fourth === 1 });
+  return validateTransfer({
+    structure,
+    structureMode: flags & 8 ? "manual" : "auto",
+    autoHours: 3 + (flags & 3),
+    anteEnabled: Boolean(flags & 4),
+    chipInventory: inventory?.map(([denomination, count]) => ({ denomination, count })) ?? structuredClone(DEFAULT_CHIP_INVENTORY),
+    startingStack,
+    playerCount,
+    levelIndex,
+    remainingMs,
+    elapsedBeforeStart
+  }, stages === undefined);
+}
+
+function validateTransfer(snapshot, inferAutoStructure = false) {
   const whole = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
   const amount = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isFinite(value) && value >= min && value <= max;
   if (!snapshot || !["auto", "manual"].includes(snapshot.structureMode)) return null;
-  const { structure, chipInventory, startingStack, playerCount, levelIndex, remainingMs, elapsedBeforeStart } = snapshot;
-  if (!Array.isArray(structure) || !structure.length || structure.length > 300 || !whole(levelIndex, 0, structure.length - 1)) return null;
+  const { chipInventory, startingStack, playerCount, levelIndex, remainingMs, elapsedBeforeStart } = snapshot;
   if (!Array.isArray(chipInventory) || !chipInventory.length || chipInventory.length > 50) return null;
   if (!amount(startingStack, 100) || !whole(playerCount, 2, 100) || ![3, 4, 5, 6].includes(snapshot.autoHours)) return null;
   if (!whole(remainingMs, 0) || !whole(elapsedBeforeStart, 0) || typeof snapshot.anteEnabled !== "boolean") return null;
 
-  const chipNotes = (values) => values === undefined || (Array.isArray(values) && values.length <= 50 && values.every((value) => whole(value, 1)));
-  if (!structure.every((stage) => {
-    if (!stage || !amount(stage.duration, 1, Number.MAX_SAFE_INTEGER / 60_000)) return false;
-    if (stage.type === "break") return chipNotes(stage.chipIn) && chipNotes(stage.chipOut);
-    return stage.type === "level" && amount(stage.sb, 0) && amount(stage.bb, 0);
-  })) return null;
   if (!chipInventory.every((chip) => chip && whole(chip.denomination, 1) && whole(chip.count, 0))) return null;
   if (new Set(chipInventory.map((chip) => chip.denomination)).size !== chipInventory.length) return null;
 
@@ -791,6 +839,16 @@ function validateTransfer(snapshot) {
     allocations = Math.min(allocations * (count + 1), possibleAmounts);
     if (allocationWork > 4_000_000 || allocations > 50_000) return null;
   }
+
+  if (inferAutoStructure && snapshot.structureMode !== "auto") return null;
+  const structure = inferAutoStructure ? transferAutoStructure(snapshot) : snapshot.structure;
+  if (!Array.isArray(structure) || !structure.length || structure.length > 300 || !whole(levelIndex, 0, structure.length - 1)) return null;
+  const chipNotes = (values) => values === undefined || (Array.isArray(values) && values.length <= 50 && values.every((value) => whole(value, 1)));
+  if (!structure.every((stage) => {
+    if (!stage || !amount(stage.duration, 1, Number.MAX_SAFE_INTEGER / 60_000)) return false;
+    if (stage.type === "break") return chipNotes(stage.chipIn) && chipNotes(stage.chipOut);
+    return stage.type === "level" && amount(stage.sb, 0) && amount(stage.bb, 0);
+  })) return null;
 
   return {
     structure: structure.map((stage) => stage.type === "break"
@@ -1485,7 +1543,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=13");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=14");
 }
 
 initialize();
