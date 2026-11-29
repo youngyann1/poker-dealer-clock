@@ -186,7 +186,7 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
 .text-button.strong { color: var(--cyan); font-weight: 750; }
 .shot-clock {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   margin-top: 9px;
@@ -202,7 +202,7 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
 .shot-clock.is-urgent .shot-clock-readout strong { color: var(--amber); }
 .shot-clock.is-finished .shot-clock-readout strong { color: var(--danger); }
 .shot-clock-button {
-  min-width: 84px;
+  min-width: 96px;
   min-height: 44px;
   padding: 0 10px;
   border: 1px solid rgba(70, 229, 255, .28);
