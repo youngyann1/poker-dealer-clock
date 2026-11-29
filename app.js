@@ -1,5 +1,7 @@
 const STORAGE_KEY = "poker-dealer-clock-v1";
 const TELEGRAM_STORAGE_KEY = "poker_clock_state_v2";
+const SHOT_CLOCK_STORAGE_KEY = "poker-shot-clock-end";
+const SHOT_CLOCK_DURATION_MS = 30_000;
 const telegramSdk = window.Telegram?.WebApp || null;
 const telegram = telegramSdk && (telegramSdk.initData || (telegramSdk.platform && telegramSdk.platform !== "unknown")) ? telegramSdk : null;
 
@@ -314,6 +316,7 @@ const state = {
 };
 
 let audioContext = null;
+let shotClockEndsAt = loadShotClock();
 let wakeLock = null;
 let toastTimer = null;
 let telegramSaveTimer = null;
@@ -494,9 +497,13 @@ function resumeFromBackground() {
   const previousIndex = state.levelIndex;
   const wasRunning = state.running;
   reconcileRunningTimer();
-  if (previousIndex !== state.levelIndex || wasRunning !== state.running) saveState();
+  if (previousIndex !== state.levelIndex || wasRunning !== state.running) {
+    saveState();
+    if (wasRunning && document.visibilityState === "visible") playAlarm();
+  }
   if (state.running) requestWakeLock();
   renderClock();
+  updateShotClock();
   updateTelegramClosingProtection();
 }
 
@@ -597,8 +604,6 @@ function renderClock() {
   }
   $("#playIcon").textContent = state.running ? "Ⅱ" : "▶";
   $("#playButton").setAttribute("aria-label", state.running ? "Поставить таймер на паузу" : "Запустить таймер");
-  $("#startingStackDisplay").textContent = formatNumber(state.startingStack);
-  $("#elapsedTime").textContent = formatElapsed(getElapsedMs());
 }
 
 function pluralMinutes(value) {
@@ -610,16 +615,58 @@ function pluralMinutes(value) {
   return "минут";
 }
 
-function getElapsedMs() {
-  if (state.tournamentStartedAt) return state.elapsedBeforeStart + (Date.now() - state.tournamentStartedAt);
-  return state.elapsedBeforeStart;
+function loadShotClock() {
+  try {
+    const savedEnd = localStorage.getItem(SHOT_CLOCK_STORAGE_KEY);
+    if (savedEnd === null) return null;
+    const endsAt = Number(savedEnd);
+    return Number.isFinite(endsAt) && endsAt > Date.now() ? endsAt : 0;
+  } catch {
+    return null;
+  }
 }
 
-function formatElapsed(ms) {
-  const totalMinutes = Math.floor(ms / 60_000);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+function saveShotClock(endsAt) {
+  shotClockEndsAt = endsAt;
+  try {
+    if (endsAt === null) localStorage.removeItem(SHOT_CLOCK_STORAGE_KEY);
+    else localStorage.setItem(SHOT_CLOCK_STORAGE_KEY, String(endsAt));
+  } catch { /* The countdown works without local storage. */ }
+}
+
+function toggleShotClock() {
+  const now = Date.now();
+  if (shotClockEndsAt > now) {
+    saveShotClock(null);
+  } else {
+    unlockAudio();
+    saveShotClock(now + SHOT_CLOCK_DURATION_MS);
+  }
+  updateShotClock(now);
+}
+
+function updateShotClock(now = Date.now()) {
+  const expired = shotClockEndsAt > 0 && shotClockEndsAt <= now;
+  if (expired) saveShotClock(0);
+
+  const running = shotClockEndsAt > 0;
+  const finished = shotClockEndsAt === 0;
+  const remaining = running ? shotClockEndsAt - now : finished ? 0 : SHOT_CLOCK_DURATION_MS;
+  const container = $("#shotClock");
+  const display = $("#shotClockDisplay");
+  const status = $("#shotClockStatus");
+  const button = $("#shotClockButton");
+  const time = formatClock(remaining);
+  const message = finished ? "Время вышло" : "";
+  const action = running ? "Стоп" : finished ? "Снова" : "Старт";
+
+  if (display.textContent !== time) display.textContent = time;
+  if (status.textContent !== message) status.textContent = message;
+  if (button.textContent !== action) button.textContent = action;
+  container.classList.toggle("is-urgent", running && remaining <= 5_000);
+  container.classList.toggle("is-finished", finished);
+
+  if (expired && document.visibilityState === "visible") tone(960, .28, .10);
 }
 
 async function toggleTimer() {
@@ -654,7 +701,7 @@ function adjustMinute(delta) {
   showToast(delta > 0 ? "Добавлена 1 минута" : "Убрана 1 минута");
 }
 
-function changeLevel(delta, announce = true) {
+function changeLevel(delta) {
   const nextIndex = clamp(state.levelIndex + delta, 0, state.structure.length - 1);
   if (nextIndex === state.levelIndex && delta !== 0) return;
   state.levelIndex = nextIndex;
@@ -663,25 +710,19 @@ function changeLevel(delta, announce = true) {
   state.potWinners = {};
   saveState();
   renderClock();
-  if (announce) showToast(currentStage().type === "break" ? "Начался перерыв" : `Уровень ${nonBreakLevelNumber(state.levelIndex)}`);
-}
-
-function resetCurrentLevel() {
-  state.remainingMs = stageDurationMs();
-  if (state.running) state.endsAt = Date.now() + state.remainingMs;
-  saveState();
-  renderClock();
-  showToast("Уровень сброшен");
+  playAlarm();
+  showToast(currentStage().type === "break" ? "Начался перерыв" : `Уровень ${nonBreakLevelNumber(state.levelIndex)}`);
 }
 
 function timerTick() {
+  if (shotClockEndsAt > 0) updateShotClock();
   if (state.running && state.endsAt) {
     const before = state.remainingMs;
     state.remainingMs = Math.max(0, state.endsAt - Date.now());
     if (state.remainingMs <= 0) {
-      playAlarm();
       if (state.levelIndex < state.structure.length - 1) changeLevel(1);
       else {
+        playAlarm();
         state.running = false;
         state.endsAt = null;
         if (state.tournamentStartedAt) {
@@ -700,29 +741,39 @@ function timerTick() {
 }
 
 function unlockAudio() {
-  if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
-  if (audioContext.state === "suspended") audioContext.resume();
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  try {
+    if (!audioContext) audioContext = new Audio();
+    if (audioContext.state !== "running") audioContext.resume().catch(() => {});
+  } catch { /* Timers still work if the device blocks audio. */ }
 }
 
-function tone(frequency, duration, gain = 0.08, delay = 0) {
+function tone(frequency, duration, gain = 0.08, delay = 0, waveform = "sine") {
   unlockAudio();
-  const osc = audioContext.createOscillator();
-  const volume = audioContext.createGain();
-  osc.frequency.value = frequency;
-  osc.type = "sine";
-  volume.gain.setValueAtTime(0.0001, audioContext.currentTime + delay);
-  volume.gain.exponentialRampToValueAtTime(gain, audioContext.currentTime + delay + 0.015);
-  volume.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + delay + duration);
-  osc.connect(volume).connect(audioContext.destination);
-  osc.start(audioContext.currentTime + delay);
-  osc.stop(audioContext.currentTime + delay + duration + 0.03);
+  if (!audioContext) return;
+  try {
+    const start = audioContext.currentTime + delay;
+    const end = start + duration;
+    const osc = audioContext.createOscillator();
+    const volume = audioContext.createGain();
+    osc.frequency.value = frequency;
+    osc.type = waveform;
+    volume.gain.setValueAtTime(0.0001, start);
+    volume.gain.exponentialRampToValueAtTime(gain, start + 0.015);
+    volume.gain.setValueAtTime(gain, end - 0.04);
+    volume.gain.exponentialRampToValueAtTime(0.0001, end);
+    osc.connect(volume).connect(audioContext.destination);
+    osc.start(start);
+    osc.stop(end);
+  } catch { /* The countdowns remain usable if audio fails. */ }
 }
 
 function playTick() { tone(710, 0.08, 0.025); }
 function playAlarm() {
-  tone(523, .24, .11, 0);
-  tone(659, .24, .11, .25);
-  tone(784, .38, .13, .5);
+  tone(660, .22, .48, 0, "triangle");
+  tone(880, .22, .48, .25, "triangle");
+  tone(1100, .38, .55, .5, "triangle");
   navigator.vibrate?.([180, 100, 260]);
 }
 
@@ -1111,7 +1162,7 @@ function bindEvents() {
   $("#plusMinute").addEventListener("click", () => adjustMinute(1));
   $("#previousLevel").addEventListener("click", () => changeLevel(-1));
   $("#nextLevel").addEventListener("click", () => changeLevel(1));
-  $("#resetLevel").addEventListener("click", resetCurrentLevel);
+  $("#shotClockButton").addEventListener("click", toggleShotClock);
   $("#startingStack").addEventListener("change", (event) => {
     state.startingStack = Math.max(100, Number(event.target.value) || 3000);
     if (state.structureMode === "auto") applyAutomaticStructure(state.autoHours);
@@ -1210,12 +1261,12 @@ function initialize() {
   if (saved.remainingMs == null && !state.running) state.remainingMs = stageDurationMs();
   bindEvents();
   renderClock();
+  updateShotClock();
   renderSchedule();
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=9");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=10");
 }
 
 initialize();
-

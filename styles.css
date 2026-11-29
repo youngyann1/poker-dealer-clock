@@ -44,7 +44,7 @@ button:focus-visible, input:focus-visible {
   padding: calc(18px + env(safe-area-inset-top)) 18px calc(104px + env(safe-area-inset-bottom));
 }
 
-.topbar, .section-heading, .level-strip, .next-card, .primary-controls, .level-controls, .status-row,
+.topbar, .section-heading, .level-strip, .next-card, .primary-controls, .level-controls,
 .player-row, .player-head, .pot-title, .payout-row {
   display: flex;
   align-items: center;
@@ -184,16 +184,35 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
 .level-controls { justify-content: space-between; }
 .text-button { min-height: 46px; padding: 0 10px; background: transparent; color: var(--muted); font-size: 0.86rem; }
 .text-button.strong { color: var(--cyan); font-weight: 750; }
-.status-row {
-  justify-content: space-between;
+.shot-clock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
   gap: 10px;
   margin-top: 9px;
-  padding: 15px 2px 0;
-  border-top: 1px solid var(--line);
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
 }
-.status-row div { display: grid; gap: 3px; }
-.status-row span { color: var(--muted); font-size: 0.66rem; }
-.status-row strong { font-size: 0.84rem; font-variant-numeric: tabular-nums; }
+.shot-clock-readout { display: grid; gap: 2px; }
+.shot-clock-readout span { color: var(--muted); font-size: .875rem; }
+.shot-clock-readout strong { font-size: 1.55rem; line-height: 1; font-variant-numeric: tabular-nums; }
+.shot-clock-status { color: var(--danger); font-size: .75rem; text-align: right; }
+.shot-clock.is-urgent .shot-clock-readout strong { color: var(--amber); }
+.shot-clock.is-finished .shot-clock-readout strong { color: var(--danger); }
+.shot-clock-button {
+  min-width: 84px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid rgba(70, 229, 255, .28);
+  border-radius: 12px;
+  background: var(--cyan-soft);
+  color: var(--cyan);
+  font-size: .875rem;
+  font-weight: 750;
+  cursor: pointer;
+}
 .mini-button {
   min-height: 38px;
   padding: 0 12px;
@@ -403,4 +422,3 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
-

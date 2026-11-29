@@ -11,7 +11,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=9" />
+    <link rel="stylesheet" href="./styles.css?v=10" />
     <script src="https://telegram.org/js/telegram-web-app.js?64"></script>
     <title>Poker Dealer Clock</title>
   </head>
@@ -74,10 +74,13 @@
             <button class="text-button strong" id="nextLevel" type="button">Следующий →</button>
           </div>
 
-          <div class="status-row">
-            <div><span>Прошло</span><strong id="elapsedTime">00:00</strong></div>
-            <div><span>Стартовый стек</span><strong id="startingStackDisplay">3 000</strong></div>
-            <button class="mini-button" id="resetLevel" type="button">Сбросить уровень</button>
+          <div class="shot-clock" id="shotClock">
+            <div class="shot-clock-readout">
+              <span id="shotClockLabel">Таймер хода</span>
+              <strong id="shotClockDisplay" role="timer" aria-labelledby="shotClockLabel">00:30</strong>
+            </div>
+            <span class="shot-clock-status" id="shotClockStatus" role="status"></span>
+            <button class="shot-clock-button" id="shotClockButton" type="button">Старт</button>
           </div>
         </section>
 
@@ -216,7 +219,6 @@
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="./app.js?v=9"></script>
+    <script src="./app.js?v=10"></script>
   </body>
 </html>
-
