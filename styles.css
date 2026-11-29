@@ -42,6 +42,7 @@ button:focus-visible, input:focus-visible {
   min-height: 100vh;
   margin: 0 auto;
   padding: calc(18px + env(safe-area-inset-top)) 18px calc(104px + env(safe-area-inset-bottom));
+  touch-action: manipulation;
 }
 
 .section-heading, .next-card, .primary-controls, .level-controls,
@@ -190,6 +191,8 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
   font-weight: 900;
 }
 .level-controls { justify-content: space-between; }
+/* Older iOS web views can still zoom on repeated taps with manipulation. */
+.primary-controls button, .level-controls button { touch-action: none; }
 .text-button { min-height: 46px; padding: 0 10px; background: transparent; color: var(--muted); font-size: 0.86rem; }
 .text-button.strong { color: var(--cyan); font-weight: 750; }
 .shot-clock {

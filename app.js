@@ -1033,17 +1033,17 @@ function tone(frequency, duration, gain, delay = 0, release = .04) {
   } catch { /* The countdowns remain usable if audio fails. */ }
 }
 
-function playTick() { tone(710, 0.08, 0.025); }
+function playTick() { tone(710, 0.08, 0.045); }
 
 function playShotClockAlarm() {
-  tone(880, .16, .40);
-  tone(1046.5, .24, .41, .19);
+  tone(880, .16, .60);
+  tone(1046.5, .24, .62, .19);
 }
 
 function playAlarm() {
-  tone(523.25, .30, .18, 0, .26);
-  tone(659.25, .34, .18, .13, .30);
-  tone(783.99, .50, .20, .26, .45);
+  tone(523.25, .30, .30, 0, .26);
+  tone(659.25, .34, .30, .13, .30);
+  tone(783.99, .50, .32, .26, .45);
   navigator.vibrate?.([180, 100, 260]);
 }
 
@@ -1544,7 +1544,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=15");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=16");
 }
 
 initialize();
