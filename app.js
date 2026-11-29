@@ -666,7 +666,7 @@ function updateShotClock(now = Date.now()) {
   container.classList.toggle("is-urgent", running && remaining <= 5_000);
   container.classList.toggle("is-finished", finished);
 
-  if (expired && document.visibilityState === "visible") tone(960, .28, .10);
+  if (expired && document.visibilityState === "visible") playShotClockAlarm();
 }
 
 async function toggleTimer() {
@@ -749,7 +749,7 @@ function unlockAudio() {
   } catch { /* Timers still work if the device blocks audio. */ }
 }
 
-function tone(frequency, duration, gain = 0.08, delay = 0, waveform = "sine") {
+function tone(frequency, duration, gain, delay = 0, release = .04) {
   unlockAudio();
   if (!audioContext) return;
   try {
@@ -758,10 +758,10 @@ function tone(frequency, duration, gain = 0.08, delay = 0, waveform = "sine") {
     const osc = audioContext.createOscillator();
     const volume = audioContext.createGain();
     osc.frequency.value = frequency;
-    osc.type = waveform;
+    osc.type = "sine";
     volume.gain.setValueAtTime(0.0001, start);
     volume.gain.exponentialRampToValueAtTime(gain, start + 0.015);
-    volume.gain.setValueAtTime(gain, end - 0.04);
+    volume.gain.setValueAtTime(gain, end - release);
     volume.gain.exponentialRampToValueAtTime(0.0001, end);
     osc.connect(volume).connect(audioContext.destination);
     osc.start(start);
@@ -770,10 +770,16 @@ function tone(frequency, duration, gain = 0.08, delay = 0, waveform = "sine") {
 }
 
 function playTick() { tone(710, 0.08, 0.025); }
+
+function playShotClockAlarm() {
+  tone(880, .16, .40);
+  tone(1046.5, .24, .41, .19);
+}
+
 function playAlarm() {
-  tone(660, .22, .48, 0, "triangle");
-  tone(880, .22, .48, .25, "triangle");
-  tone(1100, .38, .55, .5, "triangle");
+  tone(523.25, .30, .18, 0, .26);
+  tone(659.25, .34, .18, .13, .30);
+  tone(783.99, .50, .20, .26, .45);
   navigator.vibrate?.([180, 100, 260]);
 }
 
@@ -1266,7 +1272,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=10");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=11");
 }
 
 initialize();
