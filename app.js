@@ -642,12 +642,13 @@ function saveShotClock(endsAt) {
 
 function toggleShotClock() {
   const now = Date.now();
+  if (shotClockEndsAt > 0 && shotClockEndsAt <= now) updateShotClock(now);
   rememberClockAction("shot", now);
-  if (shotClockEndsAt > now) {
-    saveShotClock(null);
-  } else {
+  if (shotClockEndsAt === null) {
     unlockAudio();
     saveShotClock(now + SHOT_CLOCK_DURATION_MS);
+  } else {
+    saveShotClock(null);
   }
   updateShotClock(now);
 }
@@ -662,14 +663,14 @@ function updateShotClock(now = Date.now()) {
   const container = $("#shotClock");
   const display = $("#shotClockDisplay");
   const status = $("#shotClockStatus");
-  const button = $("#shotClockButton");
   const time = formatClock(remaining);
   const message = finished ? "Время вышло" : "";
-  const action = running ? "Стоп" : finished ? "Снова" : "Старт";
+  const action = running || finished ? "Сбросить таймер хода до 30 секунд" : "Запустить таймер хода";
 
   if (display.textContent !== time) display.textContent = time;
   if (status.textContent !== message) status.textContent = message;
-  if (button.textContent !== action) button.textContent = action;
+  if (container.getAttribute("aria-label") !== action) container.setAttribute("aria-label", action);
+  container.classList.toggle("is-running", running);
   container.classList.toggle("is-urgent", running && remaining <= 5_000);
   container.classList.toggle("is-finished", finished);
 
@@ -1434,7 +1435,7 @@ function bindEvents() {
   $("#plusMinute").addEventListener("click", () => adjustMinute(1));
   $("#previousLevel").addEventListener("click", () => changeLevel(-1));
   $("#nextLevel").addEventListener("click", () => changeLevel(1));
-  $("#shotClockButton").addEventListener("click", toggleShotClock);
+  $("#shotClock").addEventListener("click", toggleShotClock);
   $("#undoClockAction").addEventListener("click", undoClockAction);
   $("#openTransfer").addEventListener("click", openTransferDialog);
   $("#createTransfer").addEventListener("click", createTransfer);
@@ -1543,7 +1544,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=14");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=15");
 }
 
 initialize();
