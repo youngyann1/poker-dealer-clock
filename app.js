@@ -193,10 +193,14 @@ function normalizeRebuySeats(value, players) {
   return [...new Set(value.filter((seat) => Number.isInteger(seat) && seat >= 1 && seat <= players))].sort((a, b) => a - b);
 }
 
-function firstRebuyBreak(structure) {
+function secondRebuyBreak(structure) {
   const firstLevel = structure.findIndex((stage) => stage.type === "level");
   if (firstLevel < 0) return -1;
-  return structure.findIndex((stage, index) => index > firstLevel && stage.type === "break");
+  let breaks = 0;
+  for (let index = firstLevel + 1; index < structure.length; index += 1) {
+    if (structure[index].type === "break" && ++breaks === 2) return index;
+  }
+  return -1;
 }
 
 function chipUnitForTarget(targetBb, chips) {
@@ -524,7 +528,7 @@ function applyStoredSnapshot(snapshot) {
   state.levelIndex = restoreStructure ? clamp(Number(snapshot.levelIndex) || 0, 0, state.structure.length - 1) : 0;
   state.rebuySeats = state.rebuysEnabled && restoreStructure ? normalizeRebuySeats(snapshot.rebuySeats, state.playerCount) : [];
   state.rebuysClosed = state.rebuysEnabled && restoreStructure && snapshot.rebuysClosed === true;
-  closeRebuysAtBreak();
+  updateRebuyCutoff();
   state.remainingMs = restoreStructure ? Math.max(0, Number(snapshot.remainingMs) || 0) : stageDurationMs();
   state.running = restoreStructure && Boolean(snapshot.running);
   state.endsAt = restoreStructure ? Number(snapshot.endsAt) || null : null;
@@ -619,8 +623,9 @@ function reconcileRunningTimer() {
     state.levelIndex += 1;
     state.endsAt += stageDurationMs();
   }
-  closeRebuysAtBreak();
+  updateRebuyCutoff();
   if (now >= state.endsAt && state.levelIndex >= state.structure.length - 1) {
+    updateRebuyCutoff(true);
     state.remainingMs = 0;
     state.running = false;
     state.endsAt = null;
@@ -686,14 +691,14 @@ function renderClock() {
   renderRebuyClock();
 }
 
-function closeRebuysAtBreak() {
+function updateRebuyCutoff(finished = false) {
   if (!state.rebuysEnabled || state.rebuysClosed) return;
-  const cutoff = firstRebuyBreak(state.structure);
-  if (cutoff >= 0 && state.levelIndex >= cutoff) state.rebuysClosed = true;
+  const cutoff = secondRebuyBreak(state.structure);
+  if (finished || (cutoff >= 0 && state.levelIndex > cutoff)) state.rebuysClosed = true;
 }
 
 function rebuyWindowText() {
-  return firstRebuyBreak(state.structure) >= 0 ? "до первого перерыва" : "до закрытия дилером";
+  return secondRebuyBreak(state.structure) >= 0 ? "до конца второго перерыва" : "до закрытия дилером";
 }
 
 function renderRebuyClock() {
@@ -884,7 +889,7 @@ function undoClockAction() {
     updateTelegramClosingProtection();
     renderClock();
   } else if (previous.kind === "rebuy") {
-    closeRebuysAtBreak();
+    updateRebuyCutoff();
     saveState();
     renderRebuyClock();
   }
@@ -1184,7 +1189,7 @@ function changeLevel(delta, manual = true) {
   if (manual) rememberClockAction("blinds");
   else clearClockUndo("blinds");
   state.levelIndex = nextIndex;
-  closeRebuysAtBreak();
+  updateRebuyCutoff();
   state.remainingMs = stageDurationMs();
   if (state.running) state.endsAt = Date.now() + state.remainingMs;
   state.potWinners = {};
@@ -1203,6 +1208,7 @@ function timerTick() {
       if (state.levelIndex < state.structure.length - 1) changeLevel(1, false);
       else {
         clearClockUndo("blinds");
+        updateRebuyCutoff(true);
         playAlarm();
         state.running = false;
         state.endsAt = null;
@@ -1300,6 +1306,7 @@ function renderSchedule() {
   const container = $("#scheduleList");
   container.innerHTML = "";
   const editable = state.structureMode === "manual";
+  const rebuyCutoff = state.rebuysEnabled ? secondRebuyBreak(state.structure) : -1;
   let levelNumber = 0;
   state.structure.forEach((stage, index) => {
     if (stage.type === "level") levelNumber += 1;
@@ -1311,12 +1318,14 @@ function renderSchedule() {
           <strong>Замена фишек</strong>
           <span>${stage.chipOut?.length ? `Вывести: ${formatChipList(stage.chipOut)}.` : "Ничего не выводить."} ${stage.chipIn?.length ? `Ввести: ${formatChipList(stage.chipIn)}.` : "Новые номиналы не нужны."}</span>
         </div>` : "";
+      const rebuyNote = index === rebuyCutoff
+        ? '<div class="break-chip-note"><strong>Ребаи</strong><span>Приём закроется в конце этого перерыва.</span></div>' : "";
       item.innerHTML = `
         <div class="schedule-number">☕</div>
         <div class="break-label">Перерыв</div>
         ${compactField("Мин", stage.duration, "duration", index)}
         <button class="delete-button" data-delete-stage="${index}" type="button" aria-label="Удалить перерыв" ${editable ? "" : "disabled"}>×</button>
-        ${chipNotes}`;
+        ${chipNotes}${rebuyNote}`;
     } else {
       item.innerHTML = `
         <div class="schedule-number">${levelNumber}</div>
@@ -1516,7 +1525,7 @@ function setRebuysEnabled(enabled) {
   clearClockUndo();
   state.rebuySeats = [];
   state.rebuysClosed = false;
-  closeRebuysAtBreak();
+  updateRebuyCutoff();
   saveState();
   renderSchedule();
   renderClock();
@@ -1843,7 +1852,7 @@ function updatePlayerFromInput(event) {
 
 function initialize() {
   reconcileRunningTimer();
-  closeRebuysAtBreak();
+  updateRebuyCutoff();
   if (saved.remainingMs == null && !state.running) state.remainingMs = stageDurationMs();
   bindEvents();
   renderClock();
@@ -1852,7 +1861,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=21");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=22");
 }
 
 initialize();
