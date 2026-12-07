@@ -1,5 +1,5 @@
-const CACHE = "poker-clock-v28";
-const ASSETS = ["./", "./index.html", "./styles.css?v=27", "./app.js?v=28", "./manifest.webmanifest", "./icon.svg", "./blind-voice.mp3?v=25", "./blind-voice.json?v=25"];
+const CACHE = "poker-clock-v29";
+const ASSETS = ["./", "./index.html", "./styles.css?v=27", "./app.js?v=29", "./manifest.webmanifest", "./icon.svg", "./blind-voice.mp3?v=25", "./blind-voice.json?v=25"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)));
