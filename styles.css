@@ -63,10 +63,7 @@ button:focus-visible, input:focus-visible {
   align-items: center;
 }
 
-.topbar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; margin-bottom: 18px; }
-.topbar h1 { grid-column: 2; }
-.topbar .fullscreen-button { justify-self: end; min-width: 44px; min-height: 44px; padding: 0 8px; font-size: 1.5rem; line-height: 1; }
-.fullscreen-button[aria-pressed="true"] { background: var(--cyan-soft); color: var(--cyan); }
+.topbar { margin-bottom: 18px; text-align: center; }
 .sync-badge {
   max-width: 132px;
   overflow: hidden;
@@ -526,7 +523,6 @@ h2 { margin: 2px 0 0; font-size: 1.8rem; letter-spacing: -0.04em; }
 
   .is-clock-view .topbar { margin-bottom: var(--clock-gap); }
   .is-clock-view .topbar h1 { font-size: clamp(1.15rem, 2vw, 2.25rem); }
-  .is-clock-view .topbar .fullscreen-button { min-width: clamp(44px, 4vw, 76px); min-height: clamp(44px, 4vw, 76px); }
 
   #clockView.is-active {
     display: grid;

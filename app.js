@@ -46,7 +46,9 @@ const DEFAULT_CHIP_INVENTORY = [
   { denomination: 1000, count: 25 },
   { denomination: 5000, count: 10 }
 ];
-const AUTO_STRUCTURE_VERSION = 6;
+const LEGACY_AUTO_STRUCTURE_VERSION = 6;
+const AUTO_STRUCTURE_VERSION = 7;
+const AUTO_LEVEL_MINUTES = 20;
 const TARGET_STARTING_BIG_BLINDS = 120;
 const FINISH_CHIP_DIVISOR = 30;
 const OVERTIME_LEVEL_COUNT = 4;
@@ -231,7 +233,7 @@ function usefulChipsForBlock(levels, chips, startingStack = 0) {
   return chips.filter((chip) => chip <= usefulLimit);
 }
 
-function annotateChipChanges(stages, chips, startingStack, initialInPlay = null) {
+function annotateChipChanges(stages, chips, startingStack, initialInPlay = null, protectFutureChips = false) {
   const firstBreakIndex = stages.findIndex((stage) => stage.type === "break");
   const firstBlock = stages.slice(0, firstBreakIndex < 0 ? stages.length : firstBreakIndex).filter((stage) => stage.type === "level");
   let inPlay = new Set(initialInPlay?.length ? initialInPlay : usefulChipsForBlock(firstBlock, chips, startingStack));
@@ -241,7 +243,7 @@ function annotateChipChanges(stages, chips, startingStack, initialInPlay = null)
     const nextBreakOffset = stages.slice(index + 1).findIndex((item) => item.type === "break");
     const blockEnd = nextBreakOffset < 0 ? stages.length : index + 1 + nextBreakOffset;
     const nextBlock = stages.slice(index + 1, blockEnd).filter((item) => item.type === "level");
-    const requiredUnit = requiredUnitForLevels(nextBlock, chips);
+    const requiredUnit = requiredUnitForLevels(protectFutureChips ? stages.slice(index + 1) : nextBlock, chips);
     const chipOut = [...inPlay].filter((chip) => chip < requiredUnit);
     chipOut.forEach((chip) => inPlay.delete(chip));
     const useful = usefulChipsForBlock(nextBlock, chips);
@@ -284,7 +286,7 @@ function scaledBlindLadder(startingStack, chipDenominations) {
   });
 }
 
-function insertHourlyBreaks(levels, scheduledLevelCount, startingStack, chips, initialInPlay) {
+function insertHourlyBreaks(levels, scheduledLevelCount, startingStack, chips, initialInPlay, protectFutureChips = false) {
   const stages = [];
   let playedMinutes = 0;
   let nextBreakAt = 60;
@@ -303,10 +305,10 @@ function insertHourlyBreaks(levels, scheduledLevelCount, startingStack, chips, i
     }
   });
 
-  return annotateChipChanges(stages, chips, startingStack, initialInPlay);
+  return annotateChipChanges(stages, chips, startingStack, initialInPlay, protectFutureChips);
 }
 
-function buildAutomaticStructure(startingStack, hours, anteEnabled = false, chipDenominations = DEFAULT_CHIPS, initialInPlay = null, playerCount = DEFAULT_PLAYER_COUNT, plannedRebuys = 0) {
+function buildLegacyAutomaticStructure(startingStack, hours, anteEnabled, chipDenominations, initialInPlay, playerCount, plannedRebuys) {
   const stack = Math.max(100, Number(startingStack) || 3000);
   const players = Math.max(2, Math.floor(Number(playerCount) || DEFAULT_PLAYER_COUNT));
   const selectedHours = Math.min(6, Math.max(3, Number(hours) || 4));
@@ -344,6 +346,56 @@ function buildAutomaticStructure(startingStack, hours, anteEnabled = false, chip
   return insertHourlyBreaks(levels, scheduledLevels.length, stack, chips, initialInPlay);
 }
 
+function buildAutomaticStructure(startingStack, hours, anteEnabled = false, chipDenominations = DEFAULT_CHIPS, initialInPlay = null, playerCount = DEFAULT_PLAYER_COUNT, plannedRebuys = 0) {
+  const stack = Math.max(100, Number(startingStack) || 3000);
+  const selectedHours = [3, 4, 5, 6].includes(Number(hours)) ? Number(hours) : 4;
+  const scheduledCount = selectedHours * 60 / AUTO_LEVEL_MINUTES;
+  const chips = normalizeChipDenominations(chipDenominations);
+  const smallestChip = chips[0];
+  const pairs = scaledBlindLadder(stack, chips).slice(0, 3);
+  const openingCount = pairs.length;
+  const startingBb = pairs.at(-1).bb;
+  const chipsInPlay = stack * (playerCount + plannedRebuys);
+  const finishBb = Math.max(startingBb, Math.round(chipsInPlay / FINISH_CHIP_DIVISOR / smallestChip) * smallestChip);
+  // Space out increases even with a coarse set, where some levels may have to repeat.
+  const minStep = finishBb - startingBb >= (scheduledCount - openingCount) * smallestChip ? smallestChip : 0;
+  const growth = (finishBb / startingBb) ** (1 / (scheduledCount - openingCount));
+
+  for (let index = openingCount; index < scheduledCount + OVERTIME_LEVEL_COUNT; index += 1) {
+    const previous = pairs.at(-1);
+    const overtime = index >= scheduledCount;
+    const target = overtime
+      ? finishBb * Math.max(growth, 1.25) ** (index - scheduledCount + 1)
+      : startingBb * growth ** (index - openingCount + 1);
+    const minimum = previous.bb + (overtime ? smallestChip : minStep);
+    const maximum = overtime ? Infinity : finishBb - (scheduledCount - 1 - index) * minStep;
+    // Use a larger chip only if at least one multiple fits the range for this level.
+    const unit = chips.findLast((chip) => chip <= Math.max(smallestChip, target / 4) && Math.ceil(minimum / chip) <= Math.floor(maximum / chip));
+    if (!unit) {
+      pairs.push(previous);
+      continue;
+    }
+    const desired = Math.min(maximum, Math.max(minimum, target));
+    const evenBb = Math.round(desired / (2 * unit)) * 2 * unit;
+    const keepsTwoToOne = evenBb >= minimum && evenBb <= maximum && Math.abs(evenBb - desired) <= desired * .1;
+    const bb = keepsTwoToOne ? evenBb
+      : Math.min(Math.floor(maximum / unit), Math.max(Math.ceil(minimum / unit), Math.round(target / unit))) * unit;
+    const smallBlindUnit = chipUnitForPair(bb / 2, bb, chips);
+    const sb = Math.max(previous.sb, Math.floor(bb / (2 * smallBlindUnit)) * smallBlindUnit);
+    pairs.push({ sb, bb });
+  }
+
+  const levels = pairs.map(({ sb, bb }, index) => ({
+    type: "level", duration: AUTO_LEVEL_MINUTES, sb, bb, ante: anteEnabled ? bb : 0, overtime: index >= scheduledCount
+  }));
+  return insertHourlyBreaks(levels, scheduledCount, stack, chips, initialInPlay, true);
+}
+
+function hasRestorableStructure(snapshot, mode) {
+  return Array.isArray(snapshot.structure) && snapshot.structure.length > 0 && (mode === "manual"
+    || [LEGACY_AUTO_STRUCTURE_VERSION, AUTO_STRUCTURE_VERSION].includes(Number(snapshot.autoStructureVersion)));
+}
+
 const saved = loadState();
 const initialAnteEnabled = typeof saved.anteEnabled === "boolean" ? saved.anteEnabled : false;
 const initialChipInventory = normalizeChipInventory(saved.chipInventory, saved.chipDenominations);
@@ -353,7 +405,7 @@ const initialRebuysEnabled = saved.rebuysEnabled === true;
 const initialAutoHours = [3, 4, 5, 6].includes(Number(saved.autoHours)) ? Number(saved.autoHours) : 4;
 const initialStartingStack = Number(saved.startingStack) || 3000;
 const initialMode = saved.structureMode === "manual" ? "manual" : "auto";
-const canRestoreStructure = Array.isArray(saved.structure) && saved.structure.length && (initialMode === "manual" || Number(saved.autoStructureVersion) === AUTO_STRUCTURE_VERSION);
+const canRestoreStructure = hasRestorableStructure(saved, initialMode);
 const initialStructure = canRestoreStructure
   ? saved.structure
   : transferAutoStructure({
@@ -367,7 +419,8 @@ const defaultStructure = buildAutomaticStructure(3000, 4, false);
 const state = {
   structure: initialStructure,
   structureMode: initialMode,
-  autoStructureVersion: AUTO_STRUCTURE_VERSION,
+  autoStructureVersion: canRestoreStructure && Number(saved.autoStructureVersion) === LEGACY_AUTO_STRUCTURE_VERSION
+    ? LEGACY_AUTO_STRUCTURE_VERSION : AUTO_STRUCTURE_VERSION,
   autoHours: initialAutoHours,
   anteEnabled: initialAnteEnabled,
   chipInventory: initialChipInventory,
@@ -516,7 +569,6 @@ function applyStoredSnapshot(snapshot) {
   if (!snapshot) return false;
   if (clockUndo?.kind !== "shot") clearClockUndo();
   state.structureMode = snapshot.structureMode === "manual" ? "manual" : "auto";
-  state.autoStructureVersion = AUTO_STRUCTURE_VERSION;
   state.autoHours = [3, 4, 5, 6].includes(Number(snapshot.autoHours)) ? Number(snapshot.autoHours) : 4;
   state.anteEnabled = typeof snapshot.anteEnabled === "boolean" ? snapshot.anteEnabled : false;
   state.chipInventory = normalizeChipInventory(snapshot.chipInventory, snapshot.chipDenominations);
@@ -524,7 +576,9 @@ function applyStoredSnapshot(snapshot) {
   state.playerCount = clamp(Math.floor(Number(snapshot.playerCount) || DEFAULT_PLAYER_COUNT), 2, 100);
   state.startingStack = Number(snapshot.startingStack) || 3000;
   state.rebuysEnabled = snapshot.rebuysEnabled === true;
-  const restoreStructure = state.structureMode === "manual" || Number(snapshot.autoStructureVersion) === AUTO_STRUCTURE_VERSION;
+  const restoreStructure = hasRestorableStructure(snapshot, state.structureMode);
+  state.autoStructureVersion = restoreStructure && Number(snapshot.autoStructureVersion) === LEGACY_AUTO_STRUCTURE_VERSION
+    ? LEGACY_AUTO_STRUCTURE_VERSION : AUTO_STRUCTURE_VERSION;
   state.structure = restoreStructure
     ? snapshot.structure
     : transferAutoStructure(state);
@@ -604,14 +658,14 @@ function initializeTelegram() {
     telegram.setBackgroundColor?.("#050a13");
     telegram.setBottomBarColor?.("#050a13");
     if (telegram.isVersionAtLeast?.("8.0")) {
-      telegram.onEvent?.("fullscreenChanged", renderFullscreen);
-      telegram.onEvent?.("fullscreenFailed", () => showToast("Поверните телефон для широкого режима"));
+      telegram.onEvent?.("fullscreenChanged", syncTelegramFullscreen);
       telegram.unlockOrientation?.();
+      if (!telegram.isFullscreen) telegram.requestFullscreen?.();
     }
     telegram.onEvent?.("activated", resumeFromBackground);
     telegram.onEvent?.("deactivated", () => saveState());
   } catch { /* The regular browser build keeps working outside Telegram. */ }
-  renderFullscreen();
+  syncTelegramFullscreen();
   updateTelegramClosingProtection();
   window.addEventListener("offline", () => {
     saveState();
@@ -621,28 +675,8 @@ function initializeTelegram() {
   hydrateFromTelegram();
 }
 
-function renderFullscreen() {
-  const button = $("#fullscreenButton");
-  const fullscreen = Boolean(telegram?.isFullscreen || document.fullscreenElement);
-  const label = fullscreen ? "Выйти из полного экрана" : "На весь экран";
+function syncTelegramFullscreen() {
   document.documentElement.classList.toggle("is-telegram-fullscreen", telegram?.isFullscreen === true);
-  button.setAttribute("aria-pressed", String(fullscreen));
-  button.setAttribute("aria-label", label);
-  button.title = label;
-}
-
-async function toggleFullscreen() {
-  try {
-    if (telegram?.isVersionAtLeast?.("8.0") && telegram.requestFullscreen) {
-      telegram.unlockOrientation?.();
-      if (telegram.isFullscreen) telegram.exitFullscreen();
-      else telegram.requestFullscreen();
-      return;
-    }
-    if (document.fullscreenElement) await document.exitFullscreen();
-    else if (document.fullscreenEnabled) await document.documentElement.requestFullscreen();
-    else showToast("Поверните телефон для широкого режима");
-  } catch { showToast("Поверните телефон для широкого режима"); }
 }
 
 function currentStage() { return state.structure[state.levelIndex] || state.structure[0]; }
@@ -989,12 +1023,13 @@ function openTransferDialog() {
   $("#transferDialog").showModal();
 }
 
-function transferAutoStructure({ startingStack, autoHours, anteEnabled, chipInventory, playerCount, rebuysEnabled }) {
+function transferAutoStructure({ startingStack, autoHours, anteEnabled, chipInventory, playerCount, rebuysEnabled }, version = AUTO_STRUCTURE_VERSION) {
   const inventory = normalizeChipInventory(chipInventory);
   const { starting, rebuyGroups } = calculateTournamentAllocation(startingStack, playerCount, inventory, rebuysEnabled);
   const inPlay = [...starting.items, ...rebuyGroups.flatMap(({ allocation }) => allocation.items)]
     .filter((item) => item.perPlayer > 0).map((item) => item.denomination);
-  return buildAutomaticStructure(startingStack, autoHours, anteEnabled, availableChipDenominations(inventory), inPlay, playerCount,
+  const buildStructure = version === LEGACY_AUTO_STRUCTURE_VERSION ? buildLegacyAutomaticStructure : buildAutomaticStructure;
+  return buildStructure(startingStack, autoHours, anteEnabled, availableChipDenominations(inventory), inPlay, playerCount,
     rebuysEnabled ? playerCount : 0);
 }
 
@@ -1017,8 +1052,8 @@ function encodeTransfer(snapshot) {
   const defaultInventory = DEFAULT_CHIP_INVENTORY.map(({ denomination, count }) => [denomination, count]);
   const hasCustomInventory = JSON.stringify(inventory) !== JSON.stringify(defaultInventory);
   const stages = packTransferStages(snapshot.structure);
-  // Omit the automatic schedule only when regenerating it preserves every stage.
-  const hasCustomStages = manual || JSON.stringify(stages) !== JSON.stringify(packTransferStages(transferAutoStructure(snapshot)));
+  // Existing receivers infer omitted stages using the original preset calculation.
+  const hasCustomStages = manual || JSON.stringify(stages) !== JSON.stringify(packTransferStages(transferAutoStructure(snapshot, LEGACY_AUTO_STRUCTURE_VERSION)));
   if (hasCustomInventory || hasCustomStages || snapshot.rebuysEnabled) payload.push(hasCustomInventory ? inventory : null);
   if (hasCustomStages || snapshot.rebuysEnabled) payload.push(hasCustomStages ? stages : null);
   if (snapshot.rebuysEnabled) payload.push([snapshot.rebuySeats, Number(snapshot.rebuysClosed)]);
@@ -1098,7 +1133,7 @@ function validateTransfer(snapshot, inferAutoStructure = false) {
   }
 
   if (inferAutoStructure && snapshot.structureMode !== "auto") return null;
-  const structure = inferAutoStructure ? transferAutoStructure(snapshot) : snapshot.structure;
+  const structure = inferAutoStructure ? transferAutoStructure(snapshot, LEGACY_AUTO_STRUCTURE_VERSION) : snapshot.structure;
   if (!Array.isArray(structure) || !structure.length || structure.length > 300 || !whole(levelIndex, 0, structure.length - 1)) return null;
   const chipNotes = (values) => values === undefined || (Array.isArray(values) && values.length <= 50 && values.every((value) => whole(value, 1)));
   if (!structure.every((stage) => {
@@ -1112,7 +1147,7 @@ function validateTransfer(snapshot, inferAutoStructure = false) {
       ? { type: "break", duration: stage.duration, overtime: stage.overtime === true, chipIn: stage.chipIn, chipOut: stage.chipOut }
       : { type: "level", duration: stage.duration, sb: stage.sb, bb: stage.bb, overtime: stage.overtime === true }),
     structureMode: snapshot.structureMode,
-    autoStructureVersion: AUTO_STRUCTURE_VERSION,
+    autoStructureVersion: inferAutoStructure ? LEGACY_AUTO_STRUCTURE_VERSION : AUTO_STRUCTURE_VERSION,
     autoHours: snapshot.autoHours,
     anteEnabled: snapshot.anteEnabled,
     chipInventory,
@@ -1340,8 +1375,8 @@ function playAlarm(delay = 0) {
 
 function loadBlindVoice() {
   blindVoiceAssets ??= Promise.all([
-    fetch("./blind-voice.mp3").then((response) => response.arrayBuffer()).then((bytes) => audioContext.decodeAudioData(bytes)),
-    fetch("./blind-voice.json").then((response) => response.json())
+    fetch("./blind-voice.mp3?v=25").then((response) => response.arrayBuffer()).then((bytes) => audioContext.decodeAudioData(bytes)),
+    fetch("./blind-voice.json?v=25").then((response) => response.json())
   ]).catch((error) => {
     blindVoiceAssets = null;
     throw error;
@@ -1394,8 +1429,14 @@ async function playBlindVoice(stage, delay = .83) {
   try {
     const [buffer, clips] = await loadBlindVoice();
     if (request !== blindVoiceRequest || document.visibilityState !== "visible") return true;
+    const fullAnnouncement = `p${stage.sb}/${stage.bb}`;
+    const smallAmount = `n${stage.sb}`;
+    const bigAmount = `n${stage.bb}`;
+    const announcement = clips[fullAnnouncement] ? [fullAnnouncement] : [
+      "small", ...(clips[smallAmount] ? [smallAmount] : small), "big", ...(clips[bigAmount] ? [bigAmount] : big)
+    ];
     let start = Math.max(plannedStart, audioContext.currentTime + .025);
-    for (const key of ["small", ...small, "big", ...big]) {
+    for (const key of announcement) {
       const [offset, duration] = clips[key];
       const source = audioContext.createBufferSource();
       source.buffer = buffer;
@@ -1403,7 +1444,7 @@ async function playBlindVoice(stage, delay = .83) {
       source.start(start, offset, duration);
       blindVoiceSources.push(source);
       source.onended = () => { blindVoiceSources = blindVoiceSources.filter((other) => other !== source); };
-      start += duration + .018;
+      start += duration + .008;
     }
     return true;
   } catch { return false; }
@@ -1866,8 +1907,6 @@ function bindEvents() {
     unlockAudio();
     if (audioContext) loadBlindVoice().catch(() => {});
   }, { capture: true, once: true });
-  $("#fullscreenButton").addEventListener("click", toggleFullscreen);
-  document.addEventListener("fullscreenchange", renderFullscreen);
   $$(".nav-button").forEach((button) => button.addEventListener("click", () => showView(button.dataset.target)));
   $("#playButton").addEventListener("click", toggleTimer);
   $("#minusMinute").addEventListener("click", () => adjustMinute(-1));
@@ -2012,7 +2051,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=24").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=25").catch(() => {});
 }
 
 initialize();
