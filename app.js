@@ -48,7 +48,8 @@ const DEFAULT_CHIP_INVENTORY = [
   { denomination: 5000, count: 10 }
 ];
 const LEGACY_AUTO_STRUCTURE_VERSION = 6;
-const AUTO_STRUCTURE_VERSION = 7;
+const AUTO_STRUCTURE_VERSION = 8;
+const RESTORABLE_AUTO_STRUCTURE_VERSIONS = [LEGACY_AUTO_STRUCTURE_VERSION, 7, AUTO_STRUCTURE_VERSION];
 const AUTO_LEVEL_MINUTES = 20;
 const TARGET_STARTING_BIG_BLINDS = 120;
 const FINISH_CHIP_DIVISOR = 30;
@@ -353,7 +354,17 @@ function buildAutomaticStructure(startingStack, hours, anteEnabled = false, chip
   const scheduledCount = selectedHours * 60 / AUTO_LEVEL_MINUTES;
   const chips = normalizeChipDenominations(chipDenominations);
   const smallestChip = chips[0];
-  const pairs = scaledBlindLadder(stack, chips).slice(0, 3);
+  const [firstLevel] = scaledBlindLadder(stack, chips);
+  const pairs = [firstLevel];
+  // Keep the first hour and the level after the break gentle, within the chip denominations.
+  for (const multiplier of [1.5, 2, 3]) {
+    const previous = pairs.at(-1);
+    const targetUnits = Math.round(firstLevel.bb * multiplier / smallestChip);
+    const minimumUnits = Math.floor(previous.bb / smallestChip) + 1;
+    const bb = Math.max(targetUnits, minimumUnits) * smallestChip;
+    const sb = Math.max(previous.sb, Math.floor(bb / (2 * smallestChip)) * smallestChip);
+    pairs.push({ sb, bb });
+  }
   const openingCount = pairs.length;
   const startingBb = pairs.at(-1).bb;
   const chipsInPlay = stack * (playerCount + plannedRebuys);
@@ -394,7 +405,12 @@ function buildAutomaticStructure(startingStack, hours, anteEnabled = false, chip
 
 function hasRestorableStructure(snapshot, mode) {
   return Array.isArray(snapshot.structure) && snapshot.structure.length > 0 && (mode === "manual"
-    || [LEGACY_AUTO_STRUCTURE_VERSION, AUTO_STRUCTURE_VERSION].includes(Number(snapshot.autoStructureVersion)));
+    || RESTORABLE_AUTO_STRUCTURE_VERSIONS.includes(Number(snapshot.autoStructureVersion)));
+}
+
+function restoredStructureVersion(snapshot, restoreStructure) {
+  const version = Number(snapshot.autoStructureVersion);
+  return restoreStructure && RESTORABLE_AUTO_STRUCTURE_VERSIONS.includes(version) ? version : AUTO_STRUCTURE_VERSION;
 }
 
 const saved = loadState();
@@ -420,8 +436,7 @@ const defaultStructure = buildAutomaticStructure(3000, 4, false);
 const state = {
   structure: initialStructure,
   structureMode: initialMode,
-  autoStructureVersion: canRestoreStructure && Number(saved.autoStructureVersion) === LEGACY_AUTO_STRUCTURE_VERSION
-    ? LEGACY_AUTO_STRUCTURE_VERSION : AUTO_STRUCTURE_VERSION,
+  autoStructureVersion: restoredStructureVersion(saved, canRestoreStructure),
   autoHours: initialAutoHours,
   anteEnabled: initialAnteEnabled,
   chipInventory: initialChipInventory,
@@ -579,8 +594,7 @@ function applyStoredSnapshot(snapshot) {
   state.startingStack = Number(snapshot.startingStack) || 3000;
   state.rebuysEnabled = snapshot.rebuysEnabled === true;
   const restoreStructure = hasRestorableStructure(snapshot, state.structureMode);
-  state.autoStructureVersion = restoreStructure && Number(snapshot.autoStructureVersion) === LEGACY_AUTO_STRUCTURE_VERSION
-    ? LEGACY_AUTO_STRUCTURE_VERSION : AUTO_STRUCTURE_VERSION;
+  state.autoStructureVersion = restoredStructureVersion(snapshot, restoreStructure);
   state.structure = restoreStructure
     ? snapshot.structure
     : transferAutoStructure(state);
@@ -2116,7 +2130,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=26").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=27").catch(() => {});
 }
 
 initialize();
