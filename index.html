@@ -11,7 +11,7 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=25" />
+    <link rel="stylesheet" href="./styles.css?v=26" />
     <script src="https://telegram.org/js/telegram-web-app.js?64"></script>
     <title>Poker Dealer Clock</title>
   </head>
@@ -25,8 +25,11 @@
         <section class="view is-active" id="clockView" data-view="clock" aria-labelledby="clockTab">
           <div class="level-strip" id="levelStrip">
             <div class="level-actions" id="levelActions">
-              <button class="pill level-toggle" id="levelLabel" type="button" aria-expanded="false" aria-controls="resetClock">Уровень 1</button>
-              <button class="level-reset mini-button" id="resetClock" type="button" hidden>Сброс</button>
+              <button class="pill level-toggle" id="levelLabel" type="button" aria-expanded="false" aria-controls="levelMenu">Уровень 1</button>
+              <div class="level-menu" id="levelMenu" hidden>
+                <button class="level-reset mini-button" id="resetClock" type="button">Сброс</button>
+                <button class="level-transfer mini-button" id="openTransfer" type="button">Передать турнир</button>
+              </div>
             </div>
             <span class="sync-badge" id="telegramStatus" hidden>Telegram</span>
             <span class="muted" id="levelDuration">15 минут</span>
@@ -82,7 +85,6 @@
 
           <div class="clock-tools">
             <button class="mini-button" id="undoClockAction" type="button" disabled>Отменить действие</button>
-            <button class="mini-button" id="openTransfer" type="button">Передать турнир</button>
           </div>
           <div class="rebuy-clock" id="rebuyClock" hidden>
             <div>
@@ -193,39 +195,26 @@
 
         <section class="view" id="allinView" data-view="allin" aria-labelledby="allinTab">
           <div class="section-heading">
-            <div>
-              <p class="eyebrow">SIDE POT CALCULATOR</p>
-              <h2>Несколько олл-инов</h2>
-            </div>
-            <button class="mini-button" id="clearAllin" type="button">Очистить</button>
+            <h2>Олл-ины</h2>
+            <button class="mini-button" id="clearAllin" type="button">Новая раздача</button>
           </div>
 
-          <div class="info-card">
-            Введите только банк, который уже лежал в центре, и новые ставки участников. Все добавленные участники по умолчанию в игре — фолд отмечайте только при необходимости.
+          <div class="prior-pot-card">
+            <label class="field-label" for="priorPot">Уже в банке</label>
+            <input class="player-input player-amount" id="priorPot" type="text" inputmode="numeric" placeholder="0" />
           </div>
-
-          <div class="settings-card prior-pot-card">
-            <label class="field-label" for="priorPot">Банк до этой серии ставок</label>
-            <div class="amount-field-wrap">
-              <input class="field-input" id="priorPot" inputmode="numeric" type="number" min="0" step="50" placeholder="Например, 1 200" />
-              <span>фишек</span>
-            </div>
-            <p class="field-hint">Например, всё, что уже накопилось к терну до олл-инов.</p>
-          </div>
-
-          <div class="empty-allin" id="emptyAllin">
-            <strong>Участников пока нет</strong>
-            <span>Добавьте только тех, кто внёс фишки в текущей серии ставок.</span>
-          </div>
+          <p class="allin-hint">Укажите, сколько каждый поставил на этой улице. Уже отделённые банки держите отдельно.</p>
 
           <div class="players-table" id="playersTable" hidden>
-            <div class="player-head" aria-hidden="true"><span>Участник</span><span>Поставил сейчас</span><span>Статус</span><span></span></div>
+            <div class="player-head" aria-hidden="true"><span>Участник</span><span>Ставка</span><span></span><span></span></div>
             <div id="playerRows"></div>
           </div>
-          <button class="outline-button full" id="addPlayer" type="button">+ Добавить участника</button>
-          <button class="calculate-button" id="calculatePots" type="button">Рассчитать банки</button>
+          <div class="allin-actions">
+            <button class="outline-button" id="addPlayer" type="button">+ Участник</button>
+            <button class="outline-button" id="addCaller" type="button" disabled>+ Колл</button>
+          </div>
 
-          <div class="calculation-results" id="calculationResults" aria-live="polite"></div>
+          <div class="calculation-results" id="calculationResults"></div>
         </section>
       </main>
 
@@ -241,6 +230,15 @@
         </button>
       </nav>
     </div>
+
+    <dialog class="transfer-dialog" id="clockResetDialog" aria-labelledby="clockResetTitle" aria-describedby="clockResetDescription">
+      <h2 id="clockResetTitle">Сбросить турнир?</h2>
+      <p id="clockResetDescription">Часы вернутся к первому уровню. Отметки о ребаях и таймер хода будут сброшены.</p>
+      <form class="reset-actions" method="dialog">
+        <button class="mini-button" type="submit" value="cancel" autofocus>Отмена</button>
+        <button class="mini-button danger-button" type="submit" value="reset">Сбросить</button>
+      </form>
+    </dialog>
 
     <dialog class="transfer-dialog" id="transferDialog" aria-labelledby="transferTitle">
       <div class="section-heading">
@@ -276,6 +274,6 @@
       <button class="outline-button full" id="closeRebuys" type="button">Завершить приём ребаев</button>
     </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="./app.js?v=25"></script>
+    <script src="./app.js?v=26"></script>
   </body>
 </html>

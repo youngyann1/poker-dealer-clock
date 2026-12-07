@@ -4,6 +4,7 @@ const SHOT_CLOCK_STORAGE_KEY = "poker-shot-clock-end";
 const SHOT_CLOCK_DURATION_MS = 30_000;
 const SOUND_VOLUME_STORAGE_KEY = "poker-sound-volume";
 const BLINDS_WARNING_MS = 120_000;
+const landscapeClock = window.matchMedia("(orientation: landscape) and (min-width: 540px)");
 const TRANSFER_PREFIX = "PC2.";
 const REBUY_TRANSFER_PREFIX = "PC3.";
 const LEGACY_TRANSFER_PREFIX = "PC1.";
@@ -437,7 +438,7 @@ const state = {
   tournamentStartedAt: canRestoreStructure ? Number(saved.tournamentStartedAt) || null : null,
   elapsedBeforeStart: canRestoreStructure ? Number(saved.elapsedBeforeStart) || 0 : 0,
   players: [],
-  priorPot: 0,
+  priorPot: "",
   savedAt: Number(saved.savedAt) || 0,
   potWinners: {}
 };
@@ -450,6 +451,7 @@ let blindVoiceRequest = 0;
 let shotClockEndsAt = loadShotClock();
 let clockUndo = null;
 let savedBadgeSlide = null;
+let portraitView = "clock";
 let wakeLock = null;
 let toastTimer = null;
 let telegramSaveTimer = null;
@@ -968,9 +970,9 @@ function undoClockAction() {
   showToast("Действие отменено");
 }
 
-function setClockResetOpen(open) {
-  const reset = $("#resetClock");
-  if (reset.hidden === !open) return;
+function setLevelMenuOpen(open) {
+  const menu = $("#levelMenu");
+  if (menu.hidden === !open) return;
   const badge = $("#telegramStatus");
   const animateBadge = !badge.hidden && typeof badge.animate === "function"
     && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -979,7 +981,7 @@ function setClockResetOpen(open) {
 
   $("#levelStrip").classList.toggle("is-reset-open", open);
   $("#levelLabel").setAttribute("aria-expanded", String(open));
-  reset.hidden = !open;
+  menu.hidden = !open;
 
   if (animateBadge) {
     const offset = before - badge.getBoundingClientRect().left;
@@ -1002,7 +1004,7 @@ function resetClockToFirstLevel() {
   resetTournamentProgress(Math.max(0, firstLevel));
   saveShotClock(null);
   updateShotClock(now);
-  setClockResetOpen(false);
+  setLevelMenuOpen(false);
   $("#levelLabel").focus({ preventScroll: true });
   saveState();
   renderClock();
@@ -1017,6 +1019,7 @@ function showTransferStatus(message, isError = false) {
 }
 
 function openTransferDialog() {
+  setLevelMenuOpen(false);
   $("#transferExport").hidden = true;
   $("#transferCode").value = "";
   showTransferStatus("");
@@ -1267,7 +1270,6 @@ function changeLevel(delta, manual = true) {
   updateRebuyCutoff();
   state.remainingMs = stageDurationMs();
   if (state.running) state.endsAt = Date.now() + state.remainingMs;
-  state.potWinners = {};
   saveState();
   renderClock();
   playStageChange(previousIndex);
@@ -1734,134 +1736,167 @@ function setAnteMode(enabled) {
   showToast(state.anteEnabled ? "Анте равно большому блайнду" : "Игра без анте");
 }
 
-function renderPlayers() {
-  const container = $("#playerRows");
-  container.innerHTML = "";
-  $("#playersTable").hidden = state.players.length === 0;
-  $("#emptyAllin").hidden = state.players.length > 0;
-  state.players.forEach((player) => {
-    const row = document.createElement("div");
-    row.className = "player-row";
-    row.innerHTML = `
-      <input class="player-input" value="${escapeHtml(player.name)}" aria-label="Имя игрока" data-player-name="${player.id}" />
-      <input class="player-input player-amount" type="number" min="0" inputmode="numeric" value="${Number(player.amount) || ""}" placeholder="0" aria-label="Поставил сейчас" data-player-amount="${player.id}" />
-      <button class="fold-button ${player.active ? "" : "is-folded"}" type="button" data-player-fold="${player.id}" aria-pressed="${player.active ? "false" : "true"}">${player.active ? "В игре" : "Фолд"}</button>
-      <button class="remove-player" type="button" data-remove-player="${player.id}" aria-label="Удалить игрока">×</button>`;
-    container.appendChild(row);
-  });
-  $("#priorPot").value = state.priorPot || "";
+function readChipAmount(raw) {
+  const text = raw.replace(/\s/g, "");
+  if (!text) return 0;
+  const value = Number(text);
+  return /^\d+$/.test(text) && Number.isSafeInteger(value) ? value : NaN;
 }
 
-function addPlayer() {
-  const id = crypto.randomUUID();
-  state.players.push({ id, name: `Игрок ${state.players.length + 1}`, amount: 0, active: true });
+function renderPlayers() {
+  $("#playersTable").hidden = state.players.length === 0;
+  $("#playerRows").innerHTML = state.players.map((player) => {
+    const name = escapeHtml(player.name.trim() || "Игрок");
+    return `
+      <div class="player-row">
+        <input class="player-input player-name" value="${escapeHtml(player.name)}" aria-label="Имя участника" data-player-name="${player.id}" />
+        <input class="player-input player-amount" type="text" inputmode="numeric" enterkeyhint="done" value="${escapeHtml(player.amount)}" placeholder="0" aria-label="Ставка, ${name}" aria-invalid="${Number.isNaN(readChipAmount(player.amount))}" data-player-amount="${player.id}" />
+        <button class="fold-button ${player.active ? "" : "is-folded"}" type="button" data-player-fold="${player.id}" aria-label="Фолд, ${name}" aria-pressed="${!player.active}">Фолд</button>
+        <button class="remove-player" type="button" data-remove-player="${player.id}" aria-label="Удалить, ${name}">×</button>
+      </div>`;
+  }).join("");
+  calculateSidePots();
+}
+
+function currentCall() {
+  return state.players.reduce((highest, player) => {
+    const amount = readChipAmount(player.amount);
+    return player.active && amount > highest ? amount : highest;
+  }, 0);
+}
+
+function addPlayer(amount = 0) {
+  const id = Math.max(0, ...state.players.map((player) => Number(player.id))) + 1;
+  state.players.push({ id: String(id), name: `Игрок ${id}`, amount: amount ? String(amount) : "", active: true });
+  state.potWinners = {};
   renderPlayers();
-  requestAnimationFrame(() => document.querySelector(`[data-player-amount="${id}"]`)?.focus());
+  if (!amount) $(`[data-player-amount="${id}"]`).focus();
 }
 
 function clearAllin() {
   state.players = [];
-  state.priorPot = 0;
+  state.priorPot = "";
   state.potWinners = {};
+  $("#priorPot").value = "";
+  $("#priorPot").setAttribute("aria-invalid", "false");
   renderPlayers();
-  $("#calculationResults").innerHTML = "";
+}
+
+function splitSidePots(players, priorPot) {
+  const pots = [];
+  const refunds = [];
+  const addPot = (amount, eligible, prior = false) => {
+    const last = pots.at(-1);
+    const key = eligible.map((player) => player.id).join(",");
+    if (last?.eligibility === key) {
+      last.amount += amount;
+    } else {
+      pots.push({ amount, eligible, eligibility: key, prior });
+    }
+  };
+
+  if (priorPot > 0) addPot(priorPot, players.filter((player) => player.active), true);
+  const tiers = [...new Set(players.map((player) => player.amount).filter((amount) => amount > 0))].sort((a, b) => a - b);
+  let previous = 0;
+  for (const tier of tiers) {
+    const contributors = players.filter((player) => player.amount >= tier);
+    const amount = (tier - previous) * contributors.length;
+    if (contributors.length === 1) refunds.push({ player: contributors[0], amount });
+    else addPot(amount, contributors.filter((player) => player.active));
+    previous = tier;
+  }
+  return { pots, refunds };
 }
 
 function calculateSidePots() {
-  const priorPot = Math.max(0, Math.floor(Number(state.priorPot) || 0));
-  const players = state.players
-    .map((player) => ({ ...player, amount: Math.max(0, Math.floor(Number(player.amount) || 0)), name: player.name.trim() || "Без имени" }))
-    .filter((player) => player.amount > 0);
+  const call = currentCall();
+  const callerButton = $("#addCaller");
+  callerButton.disabled = call === 0;
+  callerButton.textContent = call ? `+ Колл ${formatNumber(call)}` : "+ Колл";
+  $("#clearAllin").disabled = !state.players.length && !state.priorPot;
 
-  if (players.length < 2) {
-    $("#calculationResults").innerHTML = `<div class="warning-card">Введите вклад как минимум двух игроков.</div>`;
+  const results = $("#calculationResults");
+  const priorPot = readChipAmount(state.priorPot);
+  const players = state.players.filter((player) => player.amount.trim())
+    .map((player) => ({ ...player, amount: readChipAmount(player.amount), name: player.name.trim() || `Игрок ${player.id}` }));
+  const total = players.reduce((sum, player) => sum + player.amount, priorPot);
+  if (!Number.isSafeInteger(total)) {
+    results.innerHTML = '<div class="warning-card">Проверьте суммы. Введите целое число фишек.</div>';
+    return;
+  }
+  if (players.length < 2 || !total) {
+    results.innerHTML = '<p class="allin-hint">Банки появятся после ввода сумм двух участников. Для игрока, который уже выставился и претендует на прежний банк, введите 0.</p>';
     return;
   }
 
-  const tiers = [...new Set(players.map((player) => player.amount))].sort((a, b) => a - b);
-  const pots = [];
-  const returns = [];
-  const warnings = [];
-  let previous = 0;
-
-  tiers.forEach((tier) => {
-    const contributors = players.filter((player) => player.amount >= tier);
-    const amount = (tier - previous) * contributors.length;
-    const eligible = contributors.filter((player) => player.active);
-    if (contributors.length === 1) {
-      returns.push({ player: contributors[0], amount });
-    } else if (amount > 0) {
-      pots.push({ amount, cap: tier, eligible });
-      if (!eligible.length) warnings.push(`В банке ${formatNumber(amount)} нет игрока, который может его выиграть. Проверьте отметки «В игре».`);
-    }
-    previous = tier;
-  });
-
-  if (priorPot > 0 && pots.length) {
-    pots[0].amount += priorPot;
-    pots[0].priorPot = priorPot;
-  }
-
-  renderPotResults(players, pots, returns, warnings, priorPot);
+  const { pots, refunds } = splitSidePots(players, priorPot);
+  renderPotResults(pots, refunds);
 }
 
-function renderPotResults(players, pots, returns, warnings, priorPot = 0) {
-  const totalCommitted = players.reduce((sum, player) => sum + player.amount, 0);
-  const totalPots = pots.reduce((sum, pot) => sum + pot.amount, 0);
-  const results = $("#calculationResults");
-  results.innerHTML = `<div class="summary-line"><span>Всего в банках</span><strong>${formatNumber(totalPots)}</strong></div>`;
+function smallestChipInPlay() {
+  const chips = new Set(state.chipDenominations);
+  for (const stage of state.structure.slice(0, state.levelIndex)) {
+    if (stage.type !== "break") continue;
+    stage.chipOut?.forEach((chip) => chips.delete(chip));
+    stage.chipIn?.forEach((chip) => chips.add(chip));
+  }
+  return chips.size ? Math.min(...chips) : 1;
+}
 
-  warnings.forEach((warning) => results.insertAdjacentHTML("beforeend", `<div class="warning-card">${escapeHtml(warning)}</div>`));
-  returns.forEach((item) => results.insertAdjacentHTML("beforeend", `<div class="return-card"><strong>${escapeHtml(item.player.name)}</strong>: вернуть недоставленную ставку <strong>${formatNumber(item.amount)}</strong></div>`));
+function renderPotResults(pots, refunds) {
+  const payouts = new Map();
+  const total = pots.reduce((sum, pot) => sum + pot.amount, 0);
+  const chip = smallestChipInPlay();
 
-  pots.forEach((pot, index) => {
-    const potKey = `pot-${index}-${pot.cap}-${pot.amount}`;
+  const cards = pots.map((pot, index) => {
+    const potKey = String(index);
     const selected = state.potWinners[potKey] || [];
-    const card = document.createElement("article");
-    card.className = "pot-card";
-    card.innerHTML = `
-      <div class="pot-title"><h3>${index === 0 ? "Основной банк" : `Побочный банк ${index}`}</h3><span class="pot-amount">${formatNumber(pot.amount)}</span></div>
-      <p class="pot-note">${pot.priorPot ? `Включает прежний банк ${formatNumber(pot.priorPot)} · ` : ""}ставки до ${formatNumber(pot.cap)} · могут выиграть: ${pot.eligible.length ? pot.eligible.map((p) => escapeHtml(p.name)).join(", ") : "никто"}</p>
-      ${pot.eligible.length ? `<div class="winner-label">Отметьте победителя или делёжку</div><div class="winner-buttons">${pot.eligible.map((player) => `<button class="winner-button ${selected.includes(player.id) ? "is-selected" : ""}" type="button" data-pot-key="${potKey}" data-winner-id="${player.id}">${escapeHtml(player.name)}</button>`).join("")}</div>` : ""}`;
-    results.appendChild(card);
-  });
-
-  const payouts = buildPayouts(pots);
-  if (payouts.rows.length) {
-    results.insertAdjacentHTML("beforeend", `
-      <div class="payout-summary">
-        <h3>Выплаты из выбранных банков</h3>
-        ${payouts.rows.map((row) => `<div class="payout-row"><span>${escapeHtml(row.name)}</span><strong>+${formatNumber(row.amount)}</strong></div>`).join("")}
-        ${payouts.remainder ? `<p class="remainder">Остаток при делёжке: ${formatNumber(payouts.remainder)}. Отдайте фишку первому игроку слева от баттона.</p>` : ""}
-      </div>`);
-  }
-
-  if (totalPots === 0) results.insertAdjacentHTML("beforeend", `<div class="warning-card">Не удалось сформировать банк. Проверьте суммы.</div>`);
-}
-
-function buildPayouts(pots) {
-  const map = new Map();
-  let remainder = 0;
-  pots.forEach((pot, index) => {
-    const potKey = `pot-${index}-${pot.cap}-${pot.amount}`;
-    const winnerIds = state.potWinners[potKey] || [];
-    if (!winnerIds.length) return;
-    const share = Math.floor(pot.amount / winnerIds.length);
-    remainder += pot.amount - share * winnerIds.length;
-    winnerIds.forEach((id) => {
-      const player = state.players.find((item) => item.id === id);
-      if (!player) return;
-      map.set(id, { name: player.name || "Без имени", amount: (map.get(id)?.amount || 0) + share });
+    const winners = pot.eligible.length === 1 ? pot.eligible : pot.eligible.filter((player) => selected.includes(player.id));
+    const offDenomination = pot.amount % chip !== 0;
+    const unit = offDenomination ? 1 : chip;
+    const share = winners.length ? Math.floor(pot.amount / unit / winners.length) * unit : 0;
+    const remainder = winners.length ? pot.amount - share * winners.length : 0;
+    winners.forEach((player) => {
+      payouts.set(player.id, { name: player.name, amount: (payouts.get(player.id)?.amount || 0) + share });
     });
+    const potTitle = index === 0 ? "Основной банк" : `Побочный банк ${index}`;
+    return `
+      <article class="pot-card">
+        <div class="pot-title"><h3>${potTitle}</h3><span class="pot-amount">${formatNumber(pot.amount)}</span></div>
+        ${pot.prior ? '<p class="pot-note">Включает фишки, которые уже лежали в банке.</p>' : ""}
+        ${pot.eligible.length === 0 ? '<p class="remainder">У банка нет победителя. Проверьте ставки и фолды.</p>' : ""}
+        ${pot.eligible.length === 1 ? `<p class="pot-note">Забирает ${escapeHtml(pot.eligible[0].name)}</p>` : ""}
+        ${pot.eligible.length > 1 ? `
+          <div class="winner-buttons" role="group" aria-label="Победители · ${potTitle}">
+            ${pot.eligible.map((player) => {
+              const isSelected = selected.includes(player.id);
+              return `<button class="winner-button ${isSelected ? "is-selected" : ""}" type="button" aria-pressed="${isSelected}" data-pot-key="${potKey}" data-winner-id="${player.id}">${escapeHtml(player.name)}</button>`;
+            }).join("")}
+          </div>` : ""}
+        ${winners.length > 1 && offDenomination ? `<p class="remainder">Сумма не кратна младшему номиналу ${formatNumber(chip)}. Проверьте размен.</p>` : ""}
+        ${remainder ? `<p class="remainder">Остаток ${formatNumber(remainder)}. При делёжке отдайте нечётные фишки победителям по порядку слева от баттона.</p>` : ""}
+      </article>`;
   });
-  return { rows: [...map.values()], remainder };
+
+  $("#calculationResults").innerHTML = `
+    <div class="summary-line" role="status"><span>Всего в банках</span><strong>${formatNumber(total)}</strong></div>
+    ${refunds.map(({ player, amount }) => `<div class="return-card">Вернуть <strong>${formatNumber(amount)}</strong> · ${escapeHtml(player.name)}</div>`).join("")}
+    ${pots.some((pot) => pot.eligible.length > 1) ? '<p class="allin-hint">Нажмите на победителя. При делёжке выберите нескольких.</p>' : ""}
+    ${cards.join("")}
+    ${payouts.size ? `
+      <div class="payout-summary">
+        <h3>Выдать из банков</h3>
+        ${[...payouts.values()].map((row) => `<div class="payout-row"><span>${escapeHtml(row.name)}</span><strong>+${formatNumber(row.amount)}</strong></div>`).join("")}
+      </div>` : ""}`;
 }
 
 function toggleWinner(potKey, playerId) {
   const winners = new Set(state.potWinners[potKey] || []);
-  winners.has(playerId) ? winners.delete(playerId) : winners.add(playerId);
+  if (winners.has(playerId)) winners.delete(playerId);
+  else winners.add(playerId);
   state.potWinners[potKey] = [...winners];
   calculateSidePots();
+  $(`[data-pot-key="${potKey}"][data-winner-id="${playerId}"]`)?.focus({ preventScroll: true });
 }
 
 function escapeHtml(value) {
@@ -1869,9 +1904,17 @@ function escapeHtml(value) {
 }
 
 function showView(name) {
+  portraitView = name;
+  renderActiveView();
+}
+
+function renderActiveView() {
+  const name = landscapeClock.matches ? "clock" : portraitView;
+  setLevelMenuOpen(false);
   $(".app-shell").classList.toggle("is-clock-view", name === "clock");
   $$(".view").forEach((view) => view.classList.toggle("is-active", view.dataset.view === name));
   $$(".nav-button").forEach((button) => button.classList.toggle("is-active", button.dataset.target === name));
+  if (name === "allin") calculateSidePots();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -1908,25 +1951,36 @@ function bindEvents() {
     if (audioContext) loadBlindVoice().catch(() => {});
   }, { capture: true, once: true });
   $$(".nav-button").forEach((button) => button.addEventListener("click", () => showView(button.dataset.target)));
+  landscapeClock.addEventListener("change", renderActiveView);
   $("#playButton").addEventListener("click", toggleTimer);
   $("#minusMinute").addEventListener("click", () => adjustMinute(-1));
   $("#plusMinute").addEventListener("click", () => adjustMinute(1));
   $("#previousLevel").addEventListener("click", () => changeLevel(-1));
   $("#nextLevel").addEventListener("click", () => changeLevel(1));
-  $("#levelLabel").addEventListener("click", () => setClockResetOpen($("#resetClock").hidden));
-  $("#resetClock").addEventListener("click", resetClockToFirstLevel);
+  $("#levelLabel").addEventListener("click", () => setLevelMenuOpen($("#levelMenu").hidden));
+  const resetDialog = $("#clockResetDialog");
+  $("#resetClock").addEventListener("click", () => {
+    setLevelMenuOpen(false);
+    resetDialog.returnValue = "";
+    resetDialog.showModal();
+  });
+  resetDialog.addEventListener("close", () => {
+    if (resetDialog.returnValue === "reset") resetClockToFirstLevel();
+    else $("#levelLabel").focus({ preventScroll: true });
+  });
   $("#shotClock").addEventListener("click", toggleShotClock);
   $("#undoClockAction").addEventListener("click", undoClockAction);
   document.addEventListener("click", (event) => {
-    if (!$("#resetClock").hidden && !$("#levelActions").contains(event.target)) setClockResetOpen(false);
+    if (!$("#levelMenu").hidden && !$("#levelActions").contains(event.target)) setLevelMenuOpen(false);
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !$("#resetClock").hidden) {
-      setClockResetOpen(false);
+    if (event.key === "Escape" && !$("#levelMenu").hidden) {
+      setLevelMenuOpen(false);
       $("#levelLabel").focus({ preventScroll: true });
     }
   });
   $("#openTransfer").addEventListener("click", openTransferDialog);
+  $("#transferDialog").addEventListener("close", () => $("#levelLabel").focus({ preventScroll: true }));
   $("#createTransfer").addEventListener("click", createTransfer);
   $("#copyTransfer").addEventListener("click", copyTransfer);
   $("#importTransfer").addEventListener("click", importTransfer);
@@ -1992,22 +2046,29 @@ function bindEvents() {
   $$('[data-structure-mode]').forEach((button) => button.addEventListener("click", () => setStructureMode(button.dataset.structureMode)));
   $$('[data-auto-hours]').forEach((button) => button.addEventListener("click", () => applyAutomaticStructure(Number(button.dataset.autoHours))));
   $$('[data-ante-mode]').forEach((button) => button.addEventListener("click", () => setAnteMode(button.dataset.anteMode === "on")));
-  $("#addPlayer").addEventListener("click", addPlayer);
+  $("#addPlayer").addEventListener("click", () => addPlayer());
+  $("#addCaller").addEventListener("click", () => addPlayer(currentCall()));
   $("#clearAllin").addEventListener("click", clearAllin);
-  $("#calculatePots").addEventListener("click", () => { state.potWinners = {}; calculateSidePots(); });
   $("#priorPot").addEventListener("input", (event) => {
-    state.priorPot = Math.max(0, Number(event.target.value) || 0);
+    state.priorPot = event.target.value;
+    event.target.setAttribute("aria-invalid", String(Number.isNaN(readChipAmount(state.priorPot))));
     state.potWinners = {};
+    calculateSidePots();
   });
   $("#playerRows").addEventListener("input", updatePlayerFromInput);
-  $("#playerRows").addEventListener("change", updatePlayerFromInput);
+  $("#playerRows").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target.matches("input")) event.target.blur();
+  });
   $("#playerRows").addEventListener("click", (event) => {
     const foldButton = event.target.closest("[data-player-fold]");
     if (foldButton) {
       const player = state.players.find((item) => item.id === foldButton.dataset.playerFold);
-      if (player) player.active = !player.active;
+      if (!player) return;
+      player.active = !player.active;
       state.potWinners = {};
-      renderPlayers();
+      foldButton.classList.toggle("is-folded", !player.active);
+      foldButton.setAttribute("aria-pressed", String(!player.active));
+      calculateSidePots();
       return;
     }
     const button = event.target.closest("[data-remove-player]");
@@ -2035,8 +2096,12 @@ function updatePlayerFromInput(event) {
   const player = state.players.find((item) => item.id === id);
   if (!player) return;
   if (target.dataset.playerName) player.name = target.value;
-  if (target.dataset.playerAmount) player.amount = Math.max(0, Number(target.value) || 0);
-  state.potWinners = {};
+  else {
+    player.amount = target.value;
+    target.setAttribute("aria-invalid", String(Number.isNaN(readChipAmount(player.amount))));
+    state.potWinners = {};
+  }
+  calculateSidePots();
 }
 
 function initialize() {
@@ -2051,7 +2116,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=25").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=26").catch(() => {});
 }
 
 initialize();
