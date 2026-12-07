@@ -554,6 +554,7 @@ let clockUndo = null;
 let savedBadgeSlide = null;
 let portraitView = "clock";
 let wakeLock = null;
+let wakeLockPending = false;
 let toastTimer = null;
 let telegramSaveTimer = null;
 let telegramPersistChain = Promise.resolve();
@@ -1127,8 +1128,6 @@ function resetClockToFirstLevel() {
   if (usesRebuyPacing() && state.rebuysClosed && state.rebuySeats.length) state.structure = transferAutoStructure(state);
   const firstLevel = state.structure.findIndex((stage) => stage.type === "level");
   resetTournamentProgress(Math.max(0, firstLevel));
-  saveShotClock(null);
-  updateShotClock(now);
   setLevelMenuOpen(false);
   $("#levelLabel").focus({ preventScroll: true });
   saveState();
@@ -1385,15 +1384,25 @@ function pauseBlinds(now) {
 }
 
 function toggleTimer() {
-  rememberClockAction("blinds");
+  const now = Date.now();
+  const wasRunning = state.running;
+  reconcileRunningTimer(now);
+  if (wasRunning && !state.running) {
+    clearClockUndo("blinds");
+    saveState();
+    updateTelegramClosingProtection();
+    renderClock();
+    return;
+  }
+  rememberClockAction("blinds", now);
   unlockAudio();
   if (state.running) {
-    pauseBlinds(Date.now());
+    pauseBlinds(now);
   } else {
     if (state.remainingMs <= 0) state.remainingMs = stageDurationMs();
     state.running = true;
-    state.endsAt = Date.now() + state.remainingMs;
-    state.tournamentStartedAt = Date.now();
+    state.endsAt = now + state.remainingMs;
+    state.tournamentStartedAt = now;
     requestWakeLock();
   }
   saveState();
@@ -1622,9 +1631,15 @@ function playSoundTest() {
 }
 
 async function requestWakeLock() {
-  if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
-  try { wakeLock = await navigator.wakeLock.request("screen"); }
-  catch { /* Screen wake lock is best-effort. */ }
+  if (!("wakeLock" in navigator) || !state.running || document.visibilityState !== "visible"
+    || wakeLockPending || (wakeLock && !wakeLock.released)) return;
+  wakeLockPending = true;
+  try {
+    const lock = await navigator.wakeLock.request("screen");
+    if (state.running && document.visibilityState === "visible") wakeLock = lock;
+    else await lock.release();
+  } catch { /* Screen wake lock is best-effort. */ }
+  finally { wakeLockPending = false; }
 }
 
 function releaseWakeLock() {
@@ -1774,13 +1789,17 @@ function compactField(label, value, key, index) {
 function updateStage(index, key, value) {
   const stage = state.structure[index];
   if (state.structureMode !== "manual" || !stage) return;
+  const maximum = key === "duration" ? Math.floor(Number.MAX_SAFE_INTEGER / 60_000) : Number.MAX_SAFE_INTEGER;
+  const input = Number(value) || 0;
+  const number = clamp(key === "duration" ? input : Math.floor(input), key === "duration" ? 1 : 0, maximum);
+  if ((key === "sb" && number > stage.bb) || (key === "bb" && number < stage.sb)) {
+    renderSchedule();
+    return showToast("Укажите большой блайнд не меньше малого");
+  }
   const now = Date.now();
   reconcileRunningTimer(now);
   clearClockUndo("blinds");
   const durationBefore = stageDurationMs(stage);
-  const maximum = key === "duration" ? Math.floor(Number.MAX_SAFE_INTEGER / 60_000) : Number.MAX_SAFE_INTEGER;
-  const input = Number(value) || 0;
-  const number = clamp(key === "duration" ? input : Math.floor(input), key === "duration" ? 1 : 0, maximum);
   stage[key] = number;
   if (key === "bb" && stage.type === "level") stage.ante = state.anteEnabled ? number : 0;
   if (index === state.levelIndex && key === "duration") {
@@ -1829,8 +1848,18 @@ function addStage(type) {
   requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }));
 }
 
+function tournamentHasProgress() {
+  return state.running || state.levelIndex > 0 || state.elapsedBeforeStart > 0 || state.rebuySeats.length > 0
+    || shotClockEndsAt > 0 || state.remainingMs !== stageDurationMs();
+}
+
+function confirmAutomaticRestart() {
+  return !tournamentHasProgress() || confirm("Пересчитать уровни и начать турнир заново? Текущий отсчёт и ребаи будут сброшены.");
+}
+
 function resetStructure() {
-  const message = state.structureMode === "manual"
+  const message = tournamentHasProgress() ? "Пересчитать уровни и начать турнир заново? Текущий отсчёт и ребаи будут сброшены."
+    : state.structureMode === "manual"
     ? "Заменить ручную структуру автоматической?"
     : "Пересчитать автоматическую структуру с текущими настройками?";
   if (!confirm(message)) return;
@@ -1847,6 +1876,8 @@ function resetTournamentProgress(levelIndex = 0) {
   state.elapsedBeforeStart = 0;
   state.rebuySeats = [];
   state.rebuysClosed = false;
+  saveShotClock(null);
+  updateShotClock();
   releaseWakeLock();
 }
 
@@ -1866,7 +1897,7 @@ function applyAutomaticStructure(hours, notify = true) {
 
 function setRebuysEnabled(enabled) {
   if (state.rebuysEnabled === enabled) return;
-  const started = state.running || state.levelIndex > 0 || state.elapsedBeforeStart > 0 || state.rebuySeats.length > 0;
+  const started = tournamentHasProgress();
   if (started && !confirm("Изменить режим ребаев? Записанные ребаи будут сброшены. В режиме «Авто» часы вернутся к первому уровню.")) {
     $("#rebuysEnabled").checked = state.rebuysEnabled;
     return;
@@ -1886,7 +1917,11 @@ function setRebuysEnabled(enabled) {
 }
 
 function setStructureMode(mode) {
-  if (mode === "auto") return applyAutomaticStructure(state.autoHours);
+  if (mode === state.structureMode) return;
+  if (mode === "auto") {
+    if (confirmAutomaticRestart()) applyAutomaticStructure(state.autoHours);
+    return;
+  }
   state.structureMode = "manual";
   saveState();
   renderSchedule();
@@ -2095,10 +2130,15 @@ function showToast(message) {
   toastTimer = setTimeout(() => toast.classList.remove("is-visible"), 1900);
 }
 
-function commitInventoryChange() {
-  state.chipInventory = normalizeChipInventory(state.chipInventory);
+function commitInventoryChange(draft) {
+  const inventory = normalizeChipInventory(draft);
+  if (JSON.stringify(inventory) === JSON.stringify(state.chipInventory)) return renderChipInventory();
+  const stocked = (items) => JSON.stringify(items.filter((chip) => chip.count > 0));
+  const rebuild = state.structureMode === "auto" && stocked(inventory) !== stocked(state.chipInventory);
+  if (rebuild && !confirmAutomaticRestart()) return renderChipInventory();
+  state.chipInventory = inventory;
   state.chipDenominations = availableChipDenominations(state.chipInventory);
-  if (state.structureMode === "auto") applyAutomaticStructure(state.autoHours, false);
+  if (rebuild) applyAutomaticStructure(state.autoHours, false);
   else {
     saveState();
     renderSchedule();
@@ -2109,8 +2149,7 @@ function addChipDenomination() {
   const used = new Set(state.chipInventory.map((item) => item.denomination));
   const suggested = DEFAULT_CHIPS.find((denomination) => !used.has(denomination))
     || Math.max(...state.chipDenominations, 1) * 5;
-  state.chipInventory.push({ denomination: suggested, count: 0 });
-  commitInventoryChange();
+  commitInventoryChange([...state.chipInventory, { denomination: suggested, count: 0 }]);
   requestAnimationFrame(() => $("#chipInventoryRows .inventory-row:last-child input")?.focus());
 }
 
@@ -2154,7 +2193,12 @@ function bindEvents() {
   $("#copyTransfer").addEventListener("click", copyTransfer);
   $("#importTransfer").addEventListener("click", importTransfer);
   $("#startingStack").addEventListener("change", (event) => {
-    state.startingStack = clamp(Math.floor(Number(event.target.value) || 3000), 100, Math.floor(Number.MAX_SAFE_INTEGER / 200));
+    const startingStack = clamp(Math.floor(Number(event.target.value) || 3000), 100, Math.floor(Number.MAX_SAFE_INTEGER / 200));
+    if (startingStack === state.startingStack || (state.structureMode === "auto" && !confirmAutomaticRestart())) {
+      event.target.value = state.startingStack;
+      return;
+    }
+    state.startingStack = startingStack;
     if (state.structureMode === "auto") applyAutomaticStructure(state.autoHours);
     else {
       saveState();
@@ -2164,6 +2208,10 @@ function bindEvents() {
   });
   $("#playerCount").addEventListener("change", (event) => {
     const players = clamp(Math.floor(Number(event.target.value) || DEFAULT_PLAYER_COUNT), 2, 100);
+    if (players === state.playerCount || (state.structureMode === "auto" && !confirmAutomaticRestart())) {
+      event.target.value = state.playerCount;
+      return;
+    }
     if (state.structureMode === "manual" && state.rebuySeats.some((seat) => seat > players)) {
       event.target.value = state.playerCount;
       return showToast("Сначала сбросьте турнир: на этих местах уже записаны ребаи.");
@@ -2181,16 +2229,17 @@ function bindEvents() {
   $("#chipInventoryRows").addEventListener("change", (event) => {
     const denominationInput = event.target.closest("[data-chip-denomination]");
     const countInput = event.target.closest("[data-chip-count]");
-    if (denominationInput) state.chipInventory[Number(denominationInput.dataset.chipDenomination)].denomination = Math.max(1, Math.floor(Number(denominationInput.value) || 1));
-    if (countInput) state.chipInventory[Number(countInput.dataset.chipCount)].count = Math.max(0, Math.floor(Number(countInput.value) || 0));
-    if (denominationInput || countInput) commitInventoryChange();
+    if (!denominationInput && !countInput) return;
+    const draft = state.chipInventory.map((chip) => ({ ...chip }));
+    if (denominationInput) draft[Number(denominationInput.dataset.chipDenomination)].denomination = Math.max(1, Math.floor(Number(denominationInput.value) || 1));
+    if (countInput) draft[Number(countInput.dataset.chipCount)].count = Math.max(0, Math.floor(Number(countInput.value) || 0));
+    commitInventoryChange(draft);
   });
   $("#chipInventoryRows").addEventListener("click", (event) => {
     const button = event.target.closest("[data-remove-chip]");
     if (!button) return;
     if (state.chipInventory.length <= 1) return showToast("Нужен хотя бы один номинал");
-    state.chipInventory.splice(Number(button.dataset.removeChip), 1);
-    commitInventoryChange();
+    commitInventoryChange(state.chipInventory.filter((_, index) => index !== Number(button.dataset.removeChip)));
   });
   $("#scheduleList").addEventListener("change", (event) => {
     const input = event.target.closest("[data-stage-index]");
@@ -2213,7 +2262,11 @@ function bindEvents() {
   });
   $("#closeRebuys").addEventListener("click", closeRebuysManually);
   $$('[data-structure-mode]').forEach((button) => button.addEventListener("click", () => setStructureMode(button.dataset.structureMode)));
-  $$('[data-auto-hours]').forEach((button) => button.addEventListener("click", () => applyAutomaticStructure(Number(button.dataset.autoHours))));
+  $$('[data-auto-hours]').forEach((button) => button.addEventListener("click", () => {
+    const hours = Number(button.dataset.autoHours);
+    if (hours === state.autoHours && state.autoStructureVersion === AUTO_STRUCTURE_VERSION && tournamentHasProgress()) return;
+    if (confirmAutomaticRestart()) applyAutomaticStructure(hours);
+  }));
   $$('[data-ante-mode]').forEach((button) => button.addEventListener("click", () => setAnteMode(button.dataset.anteMode === "on")));
   $("#addPlayer").addEventListener("click", () => addPlayer());
   $("#addCaller").addEventListener("click", () => addPlayer(currentCall()));
@@ -2285,7 +2338,7 @@ function initialize() {
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=29").catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=30").catch(() => {});
 }
 
 initialize();
