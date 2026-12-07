@@ -2,6 +2,8 @@ const STORAGE_KEY = "poker-dealer-clock-v1";
 const TELEGRAM_STORAGE_KEY = "poker_clock_state_v2";
 const SHOT_CLOCK_STORAGE_KEY = "poker-shot-clock-end";
 const SHOT_CLOCK_DURATION_MS = 30_000;
+const SOUND_VOLUME_STORAGE_KEY = "poker-sound-volume";
+const BLINDS_WARNING_MS = 120_000;
 const TRANSFER_PREFIX = "PC2.";
 const REBUY_TRANSFER_PREFIX = "PC3.";
 const LEGACY_TRANSFER_PREFIX = "PC1.";
@@ -389,6 +391,9 @@ const state = {
 
 let audioContext = null;
 let audioMaster = null;
+let blindVoiceAssets = null;
+let blindVoiceSources = [];
+let blindVoiceRequest = 0;
 let shotClockEndsAt = loadShotClock();
 let clockUndo = null;
 let savedBadgeSlide = null;
@@ -401,6 +406,7 @@ const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const formatNumber = (value) => new Intl.NumberFormat("ru-RU").format(Number(value) || 0);
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+let soundVolume = loadSoundVolume();
 
 function loadState() {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; }
@@ -581,7 +587,7 @@ function resumeFromBackground() {
   if (previousIndex !== state.levelIndex || wasRunning !== state.running) {
     clearClockUndo("blinds");
     saveState();
-    if (wasRunning && document.visibilityState === "visible") playAlarm();
+    if (wasRunning && document.visibilityState === "visible") playStageChange(state.running ? previousIndex : state.levelIndex);
   }
   if (state.running) requestWakeLock();
   renderClock();
@@ -597,10 +603,15 @@ function initializeTelegram() {
     telegram.setHeaderColor?.("#07111f");
     telegram.setBackgroundColor?.("#050a13");
     telegram.setBottomBarColor?.("#050a13");
-    telegram.lockOrientation?.();
+    if (telegram.isVersionAtLeast?.("8.0")) {
+      telegram.onEvent?.("fullscreenChanged", renderFullscreen);
+      telegram.onEvent?.("fullscreenFailed", () => showToast("Поверните телефон для широкого режима"));
+      telegram.unlockOrientation?.();
+    }
     telegram.onEvent?.("activated", resumeFromBackground);
     telegram.onEvent?.("deactivated", () => saveState());
   } catch { /* The regular browser build keeps working outside Telegram. */ }
+  renderFullscreen();
   updateTelegramClosingProtection();
   window.addEventListener("offline", () => {
     saveState();
@@ -608,6 +619,30 @@ function initializeTelegram() {
   });
   window.addEventListener("online", () => hydrateFromTelegram());
   hydrateFromTelegram();
+}
+
+function renderFullscreen() {
+  const button = $("#fullscreenButton");
+  const fullscreen = Boolean(telegram?.isFullscreen || document.fullscreenElement);
+  const label = fullscreen ? "Выйти из полного экрана" : "На весь экран";
+  document.documentElement.classList.toggle("is-telegram-fullscreen", telegram?.isFullscreen === true);
+  button.setAttribute("aria-pressed", String(fullscreen));
+  button.setAttribute("aria-label", label);
+  button.title = label;
+}
+
+async function toggleFullscreen() {
+  try {
+    if (telegram?.isVersionAtLeast?.("8.0") && telegram.requestFullscreen) {
+      telegram.unlockOrientation?.();
+      if (telegram.isFullscreen) telegram.exitFullscreen();
+      else telegram.requestFullscreen();
+      return;
+    }
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (document.fullscreenEnabled) await document.documentElement.requestFullscreen();
+    else showToast("Поверните телефон для широкого режима");
+  } catch { showToast("Поверните телефон для широкого режима"); }
 }
 
 function currentStage() { return state.structure[state.levelIndex] || state.structure[0]; }
@@ -659,7 +694,9 @@ function renderClock() {
   $("#levelDuration").textContent = `${stage.duration} ${pluralMinutes(stage.duration)}`;
   $("#timerKicker").textContent = isBreak ? "ДО КОНЦА ПЕРЕРЫВА" : "ДО ПОВЫШЕНИЯ";
   $("#timerDisplay").textContent = formatClock(state.remainingMs);
-  $("#timerDisplay").classList.toggle("is-warning", state.remainingMs <= 60_000 && state.remainingMs > 10_000);
+  const warnsOfIncrease = next?.type === "level" && state.remainingMs <= BLINDS_WARNING_MS;
+  const warnsOfBreak = next?.type !== "level" && state.remainingMs <= 60_000 && state.remainingMs > 10_000;
+  $("#timerDisplay").classList.toggle("is-warning", warnsOfIncrease || warnsOfBreak);
   $("#timerDisplay").classList.toggle("is-critical", state.remainingMs <= 10_000);
   $("#progressBar").style.width = `${progress}%`;
   $("#currentBlindsBlock").hidden = isBreak;
@@ -877,6 +914,7 @@ function undoClockAction() {
   if (previous.rebuySeats !== undefined) state.rebuySeats = previous.rebuySeats;
   if (previous.rebuysClosed !== undefined) state.rebuysClosed = previous.rebuysClosed;
   if (previous.kind === "blinds") {
+    if (state.levelIndex !== previous.levelIndex) cancelBlindVoice();
     state.levelIndex = previous.levelIndex;
     state.remainingMs = previous.remainingMs;
     state.running = previous.running;
@@ -1135,6 +1173,7 @@ function importTransfer() {
     return;
   }
   if (!confirm("Принять турнир и заменить текущую структуру и время?")) return;
+  cancelBlindVoice();
   clearClockUndo();
   applyStoredSnapshot(snapshot);
   releaseWakeLock();
@@ -1184,8 +1223,9 @@ function adjustMinute(delta) {
 }
 
 function changeLevel(delta, manual = true) {
-  const nextIndex = clamp(state.levelIndex + delta, 0, state.structure.length - 1);
-  if (nextIndex === state.levelIndex && delta !== 0) return;
+  const previousIndex = state.levelIndex;
+  const nextIndex = clamp(previousIndex + delta, 0, state.structure.length - 1);
+  if (nextIndex === previousIndex && delta !== 0) return;
   if (manual) rememberClockAction("blinds");
   else clearClockUndo("blinds");
   state.levelIndex = nextIndex;
@@ -1195,7 +1235,7 @@ function changeLevel(delta, manual = true) {
   state.potWinners = {};
   saveState();
   renderClock();
-  playAlarm();
+  playStageChange(previousIndex);
   showToast(currentStage().type === "break" ? "Начался перерыв" : `Уровень ${nonBreakLevelNumber(state.levelIndex)}`);
 }
 
@@ -1209,8 +1249,8 @@ function timerTick() {
       else {
         clearClockUndo("blinds");
         updateRebuyCutoff(true);
-        playAlarm();
         state.running = false;
+        playStageChange(state.levelIndex);
         state.endsAt = null;
         if (state.tournamentStartedAt) {
           state.elapsedBeforeStart += Date.now() - state.tournamentStartedAt;
@@ -1227,6 +1267,26 @@ function timerTick() {
   renderClock();
 }
 
+function loadSoundVolume() {
+  try {
+    const value = localStorage.getItem(SOUND_VOLUME_STORAGE_KEY);
+    return value !== null && Number.isFinite(Number(value)) ? clamp(Number(value), 0, 100) : 100;
+  } catch { return 100; }
+}
+
+function renderSoundVolume() {
+  $("#soundVolume").value = soundVolume;
+  $("#soundVolumeValue").textContent = `${soundVolume}%`;
+}
+
+function setSoundVolume(value) {
+  soundVolume = clamp(Number(value), 0, 100);
+  if (audioMaster) audioMaster.gain.setTargetAtTime(soundVolume / 100, audioContext.currentTime, .015);
+  try { localStorage.setItem(SOUND_VOLUME_STORAGE_KEY, String(soundVolume)); }
+  catch { /* The setting still applies for this session. */ }
+  renderSoundVolume();
+}
+
 function unlockAudio() {
   const Audio = window.AudioContext || window.webkitAudioContext;
   if (!Audio) return;
@@ -1234,7 +1294,7 @@ function unlockAudio() {
     if (!audioContext) {
       const context = new Audio();
       const master = context.createGain();
-      master.gain.value = 16;
+      master.gain.value = soundVolume / 100;
       master.connect(context.destination);
 
       audioMaster = master;
@@ -1264,23 +1324,101 @@ function tone(frequency, duration, gain, delay = 0, release = .04) {
   } catch { /* The countdowns remain usable if audio fails. */ }
 }
 
-function playTick() { tone(710, 0.08, 0.0675); }
+function playTick() { tone(710, 0.08, .86); }
 
 function playShotClockAlarm(delay = 0) {
-  tone(880, .16, .60, delay);
-  tone(1046.5, .24, .62, delay + .19);
+  tone(880, .16, .92, delay);
+  tone(1046.5, .24, .96, delay + .19);
 }
 
 function playAlarm(delay = 0) {
-  tone(523.25, .30, .30, delay, .26);
-  tone(659.25, .34, .30, delay + .13, .30);
-  tone(783.99, .50, .32, delay + .26, .45);
+  tone(523.25, .30, .52, delay, .26);
+  tone(659.25, .34, .52, delay + .13, .30);
+  tone(783.99, .50, .54, delay + .26, .45);
   if (delay === 0) navigator.vibrate?.([180, 100, 260]);
+}
+
+function loadBlindVoice() {
+  blindVoiceAssets ??= Promise.all([
+    fetch("./blind-voice.mp3").then((response) => response.arrayBuffer()).then((bytes) => audioContext.decodeAudioData(bytes)),
+    fetch("./blind-voice.json").then((response) => response.json())
+  ]).catch((error) => {
+    blindVoiceAssets = null;
+    throw error;
+  });
+  return blindVoiceAssets;
+}
+
+function blindNumberClips(value) {
+  const [whole, fraction] = value.toLocaleString("ru-RU", { useGrouping: false }).split(",");
+  const scales = [null, "thousand", "million", "billion", "trillion", "quadrillion"];
+  const groups = [];
+  for (let end = whole.length; end > 0; end -= 3) groups.push(Number(whole.slice(Math.max(0, end - 3), end)));
+  if (groups.length > scales.length || groups.some(Number.isNaN)) return [];
+
+  const clips = [];
+  for (let index = groups.length - 1; index >= 0; index -= 1) {
+    const group = groups[index];
+    if (group === 0) continue;
+    const hundreds = group - group % 100;
+    const remainder = group % 100;
+    const ones = remainder % 10;
+    if (hundreds) clips.push(String(hundreds));
+    if (remainder >= 20) clips.push(String(remainder - ones));
+    if (remainder >= 10 && remainder < 20) clips.push(String(remainder));
+    else if (ones) clips.push(index === 1 && ones <= 2 ? `f${ones}` : String(ones));
+    if (index > 0) {
+      const form = remainder >= 11 && remainder <= 14 ? 3 : ones === 1 ? 1 : ones >= 2 && ones <= 4 ? 2 : 3;
+      clips.push(`${scales[index]}${form}`);
+    }
+  }
+  if (!clips.length) clips.push("0");
+  if (fraction) clips.push("point", ...fraction);
+  return clips;
+}
+
+function cancelBlindVoice() {
+  blindVoiceRequest += 1;
+  blindVoiceSources.forEach((source) => source.stop());
+  blindVoiceSources = [];
+}
+
+async function playBlindVoice(stage, delay = .83) {
+  cancelBlindVoice();
+  if (!audioContext || soundVolume === 0) return false;
+  const request = blindVoiceRequest;
+  const plannedStart = audioContext.currentTime + delay;
+  const small = blindNumberClips(stage.sb);
+  const big = blindNumberClips(stage.bb);
+  if (!small.length || !big.length) return false;
+  try {
+    const [buffer, clips] = await loadBlindVoice();
+    if (request !== blindVoiceRequest || document.visibilityState !== "visible") return true;
+    let start = Math.max(plannedStart, audioContext.currentTime + .025);
+    for (const key of ["small", ...small, "big", ...big]) {
+      const [offset, duration] = clips[key];
+      const source = audioContext.createBufferSource();
+      source.buffer = buffer;
+      source.connect(audioMaster);
+      source.start(start, offset, duration);
+      blindVoiceSources.push(source);
+      source.onended = () => { blindVoiceSources = blindVoiceSources.filter((other) => other !== source); };
+      start += duration + .018;
+    }
+    return true;
+  } catch { return false; }
+}
+
+function playStageChange(previousIndex) {
+  playAlarm();
+  if (currentStage().type === "level" && state.levelIndex > previousIndex) playBlindVoice(currentStage());
+  else cancelBlindVoice();
 }
 
 function playSoundTest() {
   const button = $("#soundTest");
   if (button.disabled) return;
+  if (soundVolume === 0) return showToast("Громкость установлена на 0%");
   unlockAudio();
   if (!audioContext) return showToast("Не удалось включить звук");
 
@@ -1288,7 +1426,10 @@ function playSoundTest() {
   playTick();
   playShotClockAlarm(.24);
   playAlarm(.85);
-  setTimeout(() => { button.disabled = false; }, 1650);
+  playBlindVoice({ sb: 25, bb: 50 }, 1.68).then((ok) => {
+    if (!ok) showToast("Озвучка блайндов недоступна");
+  });
+  setTimeout(() => { button.disabled = false; }, 6500);
 }
 
 async function requestWakeLock() {
@@ -1485,6 +1626,7 @@ function resetStructure() {
 }
 
 function resetTournamentProgress(levelIndex = 0) {
+  cancelBlindVoice();
   state.levelIndex = levelIndex;
   state.remainingMs = stageDurationMs();
   state.running = false;
@@ -1686,6 +1828,7 @@ function escapeHtml(value) {
 }
 
 function showView(name) {
+  $(".app-shell").classList.toggle("is-clock-view", name === "clock");
   $$(".view").forEach((view) => view.classList.toggle("is-active", view.dataset.view === name));
   $$(".nav-button").forEach((button) => button.classList.toggle("is-active", button.dataset.target === name));
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1719,6 +1862,12 @@ function addChipDenomination() {
 }
 
 function bindEvents() {
+  document.addEventListener("click", () => {
+    unlockAudio();
+    if (audioContext) loadBlindVoice().catch(() => {});
+  }, { capture: true, once: true });
+  $("#fullscreenButton").addEventListener("click", toggleFullscreen);
+  document.addEventListener("fullscreenchange", renderFullscreen);
   $$(".nav-button").forEach((button) => button.addEventListener("click", () => showView(button.dataset.target)));
   $("#playButton").addEventListener("click", toggleTimer);
   $("#minusMinute").addEventListener("click", () => adjustMinute(-1));
@@ -1793,6 +1942,7 @@ function bindEvents() {
   $("#addBreak").addEventListener("click", () => addStage("break"));
   $("#resetStructure").addEventListener("click", resetStructure);
   $("#soundTest").addEventListener("click", playSoundTest);
+  $("#soundVolume").addEventListener("input", (event) => setSoundVolume(event.target.value));
   $("#rebuysEnabled").addEventListener("change", (event) => setRebuysEnabled(event.target.checked));
   $("#openRebuy").addEventListener("click", openRebuyDialog);
   $("#rebuySeats").addEventListener("click", (event) => {
@@ -1855,13 +2005,14 @@ function initialize() {
   updateRebuyCutoff();
   if (saved.remainingMs == null && !state.running) state.remainingMs = stageDurationMs();
   bindEvents();
+  renderSoundVolume();
   renderClock();
   updateShotClock();
   renderSchedule();
   renderPlayers();
   initializeTelegram();
   setInterval(timerTick, 250);
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=22");
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=24").catch(() => {});
 }
 
 initialize();

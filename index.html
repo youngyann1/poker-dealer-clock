@@ -11,14 +11,15 @@
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="icon" href="./icon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./icon.svg" />
-    <link rel="stylesheet" href="./styles.css?v=21" />
+    <link rel="stylesheet" href="./styles.css?v=24" />
     <script src="https://telegram.org/js/telegram-web-app.js?64"></script>
     <title>Poker Dealer Clock</title>
   </head>
   <body>
-    <div class="app-shell">
+    <div class="app-shell is-clock-view">
       <header class="topbar">
         <h1>Poker Clock</h1>
+        <button class="mini-button fullscreen-button" id="fullscreenButton" type="button" aria-label="На весь экран" aria-pressed="false" title="На весь экран">⛶</button>
       </header>
 
       <main>
@@ -45,37 +46,39 @@
             </div>
           </article>
 
-          <button class="shot-clock" id="shotClock" type="button" aria-label="Запустить таймер хода" aria-describedby="shotClockDisplay">
-            <span class="shot-clock-label">Таймер хода</span>
-            <strong id="shotClockDisplay">00:30</strong>
-          </button>
-          <span class="visually-hidden" id="shotClockStatus" role="status"></span>
-
-          <div class="next-card">
-            <div>
-              <p class="caption">СЛЕДОМ</p>
-              <p class="next-blinds" id="nextBlinds">50 / 100</p>
-            </div>
-            <div class="next-meta" id="nextMeta">15 мин · без анте</div>
-          </div>
-
-          <div class="break-action" id="breakChipNotice" hidden>
-            <p class="caption">ФИШКИ НА ЭТОМ ПЕРЕРЫВЕ</p>
-            <strong id="breakChipTitle">Состав без изменений</strong>
-            <span id="breakChipText">Новые номиналы пока не нужны.</span>
-          </div>
-
-          <div class="primary-controls">
-            <button class="control-button secondary" id="minusMinute" type="button" aria-label="Убавить одну минуту">−1</button>
-            <button class="play-button" id="playButton" type="button" aria-label="Запустить таймер">
-              <span id="playIcon" aria-hidden="true">▶</span>
+          <div class="clock-side">
+            <button class="shot-clock" id="shotClock" type="button" aria-label="Запустить таймер хода" aria-describedby="shotClockDisplay">
+              <span class="shot-clock-label">Таймер хода</span>
+              <strong id="shotClockDisplay">00:30</strong>
             </button>
-            <button class="control-button secondary" id="plusMinute" type="button" aria-label="Добавить одну минуту">+1</button>
-          </div>
+            <span class="visually-hidden" id="shotClockStatus" role="status"></span>
 
-          <div class="level-controls">
-            <button class="text-button" id="previousLevel" type="button">← Предыдущий</button>
-            <button class="text-button strong" id="nextLevel" type="button">Следующий →</button>
+            <div class="next-card">
+              <div>
+                <p class="caption">СЛЕДОМ</p>
+                <p class="next-blinds" id="nextBlinds">50 / 100</p>
+              </div>
+              <div class="next-meta" id="nextMeta">15 мин · без анте</div>
+            </div>
+
+            <div class="break-action" id="breakChipNotice" hidden>
+              <p class="caption">ФИШКИ НА ЭТОМ ПЕРЕРЫВЕ</p>
+              <strong id="breakChipTitle">Состав без изменений</strong>
+              <span id="breakChipText">Новые номиналы пока не нужны.</span>
+            </div>
+
+            <div class="primary-controls">
+              <button class="control-button secondary" id="minusMinute" type="button" aria-label="Убавить одну минуту">−1</button>
+              <button class="play-button" id="playButton" type="button" aria-label="Запустить таймер">
+                <span id="playIcon" aria-hidden="true">▶</span>
+              </button>
+              <button class="control-button secondary" id="plusMinute" type="button" aria-label="Добавить одну минуту">+1</button>
+            </div>
+
+            <div class="level-controls">
+              <button class="text-button" id="previousLevel" type="button">← Предыдущий</button>
+              <button class="text-button strong" id="nextLevel" type="button">Следующий →</button>
+            </div>
           </div>
 
           <div class="clock-tools">
@@ -100,9 +103,14 @@
             <button class="mini-button" id="resetStructure" type="button">Сбросить</button>
           </div>
 
-          <div class="settings-card">
+          <div class="settings-card sound-settings">
+            <div class="volume-heading">
+              <label class="field-label" for="soundVolume">Громкость</label>
+              <output id="soundVolumeValue" for="soundVolume" aria-live="off">100%</output>
+            </div>
+            <input id="soundVolume" type="range" min="0" max="100" step="1" value="100" />
             <button class="outline-button sound-test-button" id="soundTest" type="button" aria-describedby="soundTestHint">Проверить громкость</button>
-            <p class="field-hint" id="soundTestHint">Тиканье, сигнал таймера хода и смена блайндов.</p>
+            <p class="field-hint" id="soundTestHint">Тиканье, сигнал таймера хода и объявление блайндов.</p>
           </div>
 
           <div class="mode-card">
@@ -269,6 +277,6 @@
       <button class="outline-button full" id="closeRebuys" type="button">Завершить приём ребаев</button>
     </dialog>
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
-    <script src="./app.js?v=22"></script>
+    <script src="./app.js?v=24"></script>
   </body>
 </html>
